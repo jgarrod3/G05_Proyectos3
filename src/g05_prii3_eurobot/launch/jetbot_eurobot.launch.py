@@ -25,7 +25,6 @@ PKG = 'g05_prii3_eurobot'
 
 def generate_launch_description():
     pkg = get_package_share_directory(PKG)
-    eurobot = get_package_share_directory('eurobot_gazebo')
     nav2 = get_package_share_directory('nav2_bringup')
     params = {'use_sim_time': False}
 
@@ -39,7 +38,7 @@ def generate_launch_description():
         DeclareLaunchArgument('y', default_value='1.0', description='y inicial del robot (m)'),
         DeclareLaunchArgument('yaw', default_value='3.14159',
                               description='Orientación inicial del robot (rad)'),
-        DeclareLaunchArgument('map', default_value=os.path.join(eurobot, 'maps', 'eurobot.yaml'),
+        DeclareLaunchArgument('map', default_value=os.path.join(pkg, 'maps', 'eurobot.yaml'),
                               description='Mapa del tablero'),
         # Por defecto, los parámetros de serie de Nav2 (nav2_bringup/params/nav2_params.yaml,
         # controlador DWB). navigation_launch.py sobreescribe su use_sim_time con 'false'.

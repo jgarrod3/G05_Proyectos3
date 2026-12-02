@@ -12,13 +12,13 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
+        (os.path.join('share', package_name, 'config'), glob('config/*.yaml') + glob('config/*.yml')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='juan',
     maintainer_email='jgarrod3@upv.edu.es',
-    description='TODO: Package description',
+    description='Cámara cenital: ArUcos del tablero Eurobot (PBI 4.1)',
     license='TODO: License declaration',
     extras_require={
         'test': [
@@ -27,7 +27,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'Aruco_Cenital = g05_prii3_vision.Aruco_Cenital:main',
+            'overhead_camera = g05_prii3_vision.overhead_camera:main',
         ],
     },
 )

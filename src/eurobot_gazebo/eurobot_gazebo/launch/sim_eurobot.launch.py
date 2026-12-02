@@ -1,8 +1,8 @@
 """PBI 4.2 en simulación: mundo Eurobot + Nav2 (sin AMCL) + RViz + recorrido por los ArUco.
 
-    ros2 launch g05_prii3_eurobot sim_eurobot.launch.py
-    ros2 launch g05_prii3_eurobot sim_eurobot.launch.py world:=false   # mundo ya abierto
-    ros2 launch g05_prii3_eurobot sim_eurobot.launch.py tour:=false    # solo Nav2 + RViz
+    ros2 launch eurobot_gazebo sim_eurobot.launch.py
+    ros2 launch eurobot_gazebo sim_eurobot.launch.py world:=false   # mundo ya abierto
+    ros2 launch eurobot_gazebo sim_eurobot.launch.py tour:=false    # solo Nav2 + RViz
 
 El robot aparece en el centro del tablero (1.5, 1.0) mirando a x = 0. La TF map -> odom es
 fija (identidad): la odometría de Gazebo da la pose en el frame del mundo = 'map'.
@@ -45,7 +45,7 @@ def generate_launch_description():
             }.items()),
 
         # El nodo espera solo a que /navigate_to_pose esté disponible
-        Node(package='g05_prii3_eurobot', executable='aruco_tour', output='screen',
+        Node(package='eurobot_gazebo', executable='aruco_tour', output='screen',
              parameters=[{'use_sim_time': True}],
              condition=IfCondition(LaunchConfiguration('tour'))),
     ])

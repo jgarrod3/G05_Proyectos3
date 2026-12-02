@@ -30,5 +30,11 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     description='Custom Eurobot world for Gazebo simulation with TurtleBot3',
-    license='Apache License 2.0',    
+    license='Apache License 2.0',
+    entry_points={
+        'console_scripts': [
+            'aruco_tour = eurobot_gazebo.aruco_tour:main',      # PBI 4.2 (odometría)
+            'vision_tour = eurobot_gazebo.vision_tour:main',    # PBI 4.3 (cámara cenital)
+        ],
+    },
 )

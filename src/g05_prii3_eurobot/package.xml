@@ -18,7 +18,8 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <!-- Mundo, mapa y launch de Nav2 del tablero -->
-  <exec_depend>eurobot_gazebo</exec_depend>
+  <exec_depend>g05_prii3_vision</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
   <!-- jetbot_pro_ros2 (driver Waveshare) solo existe en el robot -->
 
   <test_depend>python3-pytest</test_depend>

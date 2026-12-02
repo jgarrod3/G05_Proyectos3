@@ -2,7 +2,7 @@
 # Desde el centro, lleva el robot uno detrás de otro a los cuatro ArUco del tablero y lo
 # devuelve al centro. Cada objetivo se envía a la acción /navigate_to_pose
 # (nav2_msgs/action/NavigateToPose) en el frame 'map' y se espera su resultado antes de
-# mandar el siguiente. Sirve igual en simulación y en el JetBot real (mismas coordenadas).
+# mandar el siguiente. Versión del JetBot real (la de simulación está en eurobot_gazebo).
 #
 # No se usa BasicNavigator: su waitUntilNav2Active() espera a AMCL y aquí no hay AMCL.
 import math
