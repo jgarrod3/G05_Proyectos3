@@ -1,28 +1,307 @@
-# PRII3 - Sprint 1: Robots Inteligentes (Grupo 5)
+# PRII3 - Robots Inteligentes (Grupo 5)
 
-Este repositorio contiene el workspace de ROS2 para el Sprint 1, cumpliendo con la implementación de un nodo autónomo para `turtlesim`.
+Workspace de ROS 2 del Grupo 5 para el Proyecto RII 3 (EUROBOT 2027). Contiene el trabajo de
+los cuatro sprints: control de turtlesim (Sprint 1), movimiento y evitación de obstáculos con
+TurtleBot3 y JetBot (Sprint 2), navegación con Nav2 por el laboratorio F1L3 (Sprint 3) y
+navegación sobre el tablero Eurobot guiada por odometría y por la cámara cenital (Sprint 4).
 
-## 1. Despliegue y Ejecución (PBI 1.1 - 1.4)
-**Requisitos:** Ubuntu 22.04 y ROS2 Humble.
+## Índice
 
-**Instalación y Compilación:**
-1. Clonar el repositorio: `git clone https://github.com/jgarrod3/G05_Proyectos3.git`
-2. Compilar: `cd ~/g05_prii3_ws && colcon build`
-3. Cargar entorno: `source /opt/ros/humble/setup.bash && source install/setup.bash`
+1. [Instalación](#instalación)
+2. [Paquetes del workspace](#paquetes-del-workspace)
+3. [Sprint 1: turtlesim](#sprint-1-turtlesim)
+4. [Sprint 2: movimiento y evitación de obstáculos](#sprint-2-movimiento-y-evitación-de-obstáculos)
+5. [Sprint 3: navegación por el laboratorio F1L3](#sprint-3-navegación-por-el-laboratorio-f1l3)
+6. [Sprint 4: navegación en el tablero Eurobot](#sprint-4-navegación-en-el-tablero-eurobot)
 
-**Ejecución Principal:**
-Para lanzar el simulador y el nodo de control simultáneamente desde un único archivo, ejecutar:
-`ros2 launch g05_prii3_turtlesim turtlesim_group5.launch.py`
+## Instalación
 
-**Control por Servicios:**
-En una nueva terminal (`source ~/g05_prii3_ws/install/setup.bash`), utilizar:
-* **Pausar:** `ros2 service call /pause_resume_drawing std_srvs/srv/SetBool "{data: true}"`
-* **Reanudar:** `ros2 service call /pause_resume_drawing std_srvs/srv/SetBool "{data: false}"`
-* **Reiniciar (limpiar pantalla):** `ros2 service call /reset_drawing std_srvs/srv/Empty`
+**Requisitos:** Ubuntu 22.04 y ROS 2 Humble.
 
-## 2. Arquitectura del Software (PBI 1.3)
-El sistema se compone de un entorno ROS2 interactuando mediante tópicos y servicios:
-* **El Nodo (Cerebro):** Desarrollado en Python, calcula la trayectoria para dibujar el número 5 utilizando una máquina de estados controlada por un temporizador (Timer) a 10 Hz. 
-* **Tópicos y Mensajes:** El nodo publica mensajes de tipo `Twist` (velocidad lineal y angular) en el tópico de movimiento, al cual el simulador está suscrito.
-* **Servicios ROS:** Se han implementado servidores que modifican las variables internas del nodo para pausar, reanudar y reiniciar el comportamiento en tiempo real sin interrumpir el proceso principal.
+```bash
+# 1. Clonar el repositorio como workspace
+git clone https://github.com/jgarrod3/G05_Proyectos3.git ~/g05_prii3_ws
+cd ~/g05_prii3_ws
 
+# 2. Dependencias (Gazebo, TurtleBot3, Nav2, OpenCV...)
+source /opt/ros/humble/setup.bash
+sudo apt update
+sudo apt install -y ros-humble-turtlesim ros-humble-gazebo-ros-pkgs \
+    ros-humble-turtlebot3 ros-humble-turtlebot3-gazebo ros-humble-turtlebot3-navigation2 \
+    ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-cv-bridge python3-opencv
+rosdep install --from-paths src --ignore-src -r -y
+
+# 3. Compilar y cargar el entorno
+colcon build
+source install/setup.bash
+```
+
+En cada terminal nueva hay que volver a cargar el entorno:
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/g05_prii3_ws/install/setup.bash
+```
+
+Los launch de simulación de los sprints 3 y 4 fijan ellos mismos `TURTLEBOT3_MODEL`. Para el
+Sprint 2 hay que exportarlo antes (ver su apartado).
+
+## Paquetes del workspace
+
+| Paquete | Sprint | Contenido |
+|---|---|---|
+| `g05_prii3_turtlesim` | 1 | Nodo que dibuja el 5 en turtlesim, con servicios de pausa y reinicio |
+| `g05_prii3_move_turtlebot` | 2 | `draw_number`, `collision_avoidance` y `obstacle_avoidance` en simulación (TurtleBot3) |
+| `g05_prii3_move_jetbot` | 2 | Los mismos nodos para el JetBot real |
+| `g05_prii3_nav_turtlebot` | 3 | Mundo F1L3 en Gazebo, mapa y nodos de navegación (simulación) |
+| `g05_prii3_nav_jetbot` | 3 | Mapa real de F1L3 y nodos de navegación para el JetBot |
+| `g05_prii3_vision` | 4 | Cámara cenital: un topic por cada ArUco detectado (`overhead_camera`) |
+| `eurobot_gazebo` | 4 | Tablero Eurobot en Gazebo y las demos del Sprint 4 en simulación |
+| `g05_prii3_eurobot` | 4 | Las demos del Sprint 4 con el JetBot real |
+| `Vision_Bueno/` (no es paquete ROS) | 2 | Calibración de la cámara y detección de ArUcos con OpenCV |
+
+## Sprint 1: turtlesim
+
+**PBI 1.1 - Entorno ROS 2.** Comprobación de las variables de entorno:
+
+```bash
+printenv | grep -E 'ROS_VERSION|ROS_PYTHON_VERSION|ROS_DISTRO'
+```
+
+**PBI 1.2 - Workspace y paquete.** Workspace `g05_prii3_ws` con el paquete
+`g05_prii3_turtlesim`. Se compila con `colcon build --packages-select g05_prii3_turtlesim`.
+
+**PBI 1.3 - Nodo de control de turtlesim.** Un único launch abre turtlesim y el nodo
+`dibujar_5`, que dibuja el número del grupo:
+
+```bash
+ros2 launch g05_prii3_turtlesim turtlesim_group5.launch.py
+```
+
+Servicios para controlar el dibujo (desde otra terminal):
+
+```bash
+ros2 service call /pause_resume_drawing std_srvs/srv/SetBool "{data: true}"   # pausar
+ros2 service call /pause_resume_drawing std_srvs/srv/SetBool "{data: false}"  # reanudar
+ros2 service call /reset_drawing std_srvs/srv/Empty                           # reiniciar
+```
+
+El nodo publica `geometry_msgs/Twist` en `/turtle1/cmd_vel` desde un temporizador a 10 Hz que
+recorre los tramos del 5 como una máquina de estados. Los servicios cambian su estado interno
+sin detener el proceso. El reinicio llama además a `/reset` de turtlesim para borrar el dibujo.
+
+**PBI 1.5 - Cámaras.** Trabajo de laboratorio con las cámaras (ópticas, parámetros, tubo
+extensor, filtros). No tiene código en el repositorio.
+
+## Sprint 2: movimiento y evitación de obstáculos
+
+Ambos paquetes tienen los mismos nodos y la misma interfaz:
+
+- `draw_number` dibuja el 5 publicando en `/cmd_vel` y ofrece los servicios
+  `pause_resume_drawing` (`std_srvs/SetBool`) y `reset_drawing` (`std_srvs/Empty`), igual que
+  en el Sprint 1.
+- `collision_avoidance` (PBI 2.2) lee el lidar (`/scan`) y, si hay un obstáculo a menos de
+  30 cm en un cono de ±30° al frente, pausa el dibujo con `pause_resume_drawing`. Lo reanuda
+  cuando el obstáculo desaparece.
+- `obstacle_avoidance` (PBI 2.2) se pone entre el dibujo y los motores: `draw_number` publica
+  en `/cmd_vel_dibujo` y este nodo reenvía esas órdenes a `/cmd_vel`. Si hay un obstáculo
+  delante (a menos de 0,75 m), sustituye las órdenes por un giro para esquivarlo sin pararse.
+
+### Simulación (`g05_prii3_move_turtlebot`)
+
+Primero se abre Gazebo con el TurtleBot3 y después el launch de la demo, que añade un cubo
+como obstáculo:
+
+```bash
+export TURTLEBOT3_MODEL=burger
+ros2 launch turtlebot3_gazebo empty_world.launch.py
+
+# En otra terminal, una de las dos demos:
+ros2 launch g05_prii3_move_turtlebot collision_drawing.launch.py   # se detiene ante el cubo
+ros2 launch g05_prii3_move_turtlebot obstacle_drawing.launch.py    # esquiva el cubo
+```
+
+`collision_drawing` pone un cubo delante del robot que desaparece a los 5 s (`spawn_cubo`): el
+robot se detiene mientras está y reanuda el dibujo cuando se quita. `obstacle_drawing` pone un
+cubo fijo en el camino (`spawn_cubo_fijo`).
+
+### JetBot real (`g05_prii3_move_jetbot`)
+
+Se ejecuta en el JetBot. El launch arranca también el driver `jetbot_pro_ros2`:
+
+```bash
+ros2 launch g05_prii3_move_jetbot collision_drawing.launch.py
+ros2 launch g05_prii3_move_jetbot obstacle_drawing.launch.py
+```
+
+### PBI 2.3 - Calibración de cámara y ArUcos (`Vision_Bueno/`)
+
+Scripts de OpenCV, independientes de ROS:
+
+```bash
+cd ~/g05_prii3_ws/Vision_Bueno/calibracion_camara
+python3 calibrar_simple.py     # calibra con las fotos del tablero de ajedrez de fotos/
+                               # y guarda camera_calibration.yml (comparacion.jpg: antes/después)
+
+cd ../Arucos
+python3 Generar_Aruco.py       # genera un marcador para imprimir
+python3 Detectar_Aruco.py      # detecta ArUcos con la cámara del portátil
+```
+
+## Sprint 3: navegación por el laboratorio F1L3
+
+Cada paquete tiene un único launch con el argumento `demo` para elegir el PBI:
+
+| `demo:=` | PBI | Qué hace |
+|---|---|---|
+| `guiada` (por defecto) | 3.2 | Nav2 + RViz; los objetivos se dan con "2D Goal Pose" en RViz |
+| `predefinida` | 3.3 | Nodo `predefined_navigation`: del pasillo a un punto fijo del laboratorio |
+| `autonoma` | 3.4 | Nodo `autonomous_navigation`: pasillo → puerta → lee el ArUco → pose final según el ID |
+
+En la 3.4, cada uno de los tres ArUco de la puerta lleva a una pose distinta dentro del
+laboratorio. Si no se detecta ninguno en 20 s, el nodo se detiene.
+
+### Simulación (`g05_prii3_nav_turtlebot`)
+
+Abre Gazebo con el mundo F1L3, Nav2 con el mapa del laboratorio y RViz:
+
+```bash
+ros2 launch g05_prii3_nav_turtlebot navigation.launch.py demo:=guiada
+ros2 launch g05_prii3_nav_turtlebot navigation.launch.py demo:=predefinida
+ros2 launch g05_prii3_nav_turtlebot navigation.launch.py demo:=autonoma
+```
+
+En simulación los marcadores de la puerta son los ArUco 5, 6 y 17 del diccionario
+`DICT_5X5_100`, el que indicó el profesor para el simulador. El robot los lee con su cámara
+(`/camera/image_raw`).
+
+### JetBot real (`g05_prii3_nav_jetbot`)
+
+Driver del JetBot + Nav2 con el mapa real de F1L3 + RViz:
+
+```bash
+ros2 launch g05_prii3_nav_jetbot navigation.launch.py demo:=guiada
+ros2 launch g05_prii3_nav_jetbot navigation.launch.py demo:=predefinida
+ros2 launch g05_prii3_nav_jetbot navigation.launch.py demo:=autonoma
+```
+
+Argumentos útiles:
+
+- `use_driver:=false` lanza solo Nav2 y RViz desde el PC, con el driver ya corriendo en el
+  JetBot.
+- `use_rviz:=false` no abre RViz.
+- `image_topic:=...` indica el topic de la cámara (por defecto `/image_raw`).
+
+Los marcadores físicos de la puerta del laboratorio son del diccionario `DICT_4X4_50`. Para
+publicar la cámara CSI del JetBot en `/image_raw`:
+
+```bash
+python3 src/g05_prii3_nav_jetbot/scripts_csi_camera.py
+```
+
+`scripts_diag_aruco.py` sirve para comprobar que llegan imágenes y qué diccionario se detecta.
+
+### PBI 3.2 - Mapa
+
+Los mapas de F1L3 ya están en el repositorio (`maps/f1l3.yaml` de cada paquete). Para volver a
+generar el de simulación con SLAM y guardarlo:
+
+```bash
+ros2 launch g05_prii3_nav_turtlebot f1l3_world.launch.py
+ros2 launch turtlebot3_cartographer cartographer.launch.py use_sim_time:=True
+ros2 run turtlebot3_teleop teleop_keyboard            # recorrer el laboratorio
+ros2 run nav2_map_server map_saver_cli -f ~/f1l3
+```
+
+### PBI 3.1 - Cámara cenital
+
+Sustituido por el nodo `overhead_camera` del Sprint 4 (PBI 4.1). El nodo original
+(`g05_prii3_vision/Aruco_Cenital.py`, que publicaba todos los ArUcos en el topic
+`/g05/arucos`) está en el historial de git, en el commit `6b82252`.
+
+## Sprint 4: navegación en el tablero Eurobot
+
+Coordenadas del reglamento Eurobot: origen en la esquina del lado amarillo y tablero de
+3 × 2 m, con el centro en (1,5, 1,0). Los ArUco fijos del tablero son 20 (0,6, 1,4),
+21 (2,4, 1,4), 22 (0,6, 0,6) y 23 (2,4, 0,6). Los robots llevan encima un ArUco del 51 al 59.
+Diccionario `DICT_4X4_100`. Recorrido: centro → 22 → 20 → 21 → 23 → centro.
+
+Cada demo se ejecuta desde un único launch, con el argumento `demo` para elegir el PBI:
+
+| | `demo:=odometria` (PBI 4.2) | `demo:=vision` (PBI 4.1 + 4.3) |
+|---|---|---|
+| Simulación | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=odometria` | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=vision` |
+| JetBot real | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria` | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision` |
+
+Otros argumentos de los dos launch:
+
+- `tour:=false` no lanza el nodo del recorrido.
+- `aruco:=51..59` indica el ArUco que lleva el robot (por defecto, 51).
+- `rviz:=false` no abre RViz (solo en `odometria`).
+- En simulación, `world:=false` usa un Gazebo ya abierto.
+
+### PBI 4.1 - ArUcos de la cámara cenital (`g05_prii3_vision`)
+
+El nodo `overhead_camera` publica un topic por cada ArUco detectado,
+`/overhead_camera/aruco_<ID>` (`std_msgs/String` con JSON):
+
+```
+data: '{"id": 51, "x": 1.548, "y": 0.996, "yaw": -0.01, "u": 644.2, "v": 341.0}'
+```
+
+- `x`, `y`: posición en metros sobre el tablero.
+- `yaw`: orientación del marcador, en radianes.
+- `u`, `v`: posición del marcador en la imagen, en píxeles.
+
+Si un ArUco deja de verse durante 1 s, su topic desaparece de `ros2 topic list` y vuelve a
+aparecer al detectarlo de nuevo.
+
+Para pasar de píxeles a metros, el nodo calcula la pose de la cámara (`solvePnP`) a partir de
+los ArUco 20-23, cuyas posiciones son conocidas. Después sitúa cada marcador cortando su rayo
+con el plano de su altura: el suelo para los del tablero y `robot_marker_height` para los de
+los robots, porque van encima del robot.
+
+Con la cámara cenital por USB:
+
+```bash
+ros2 run g05_prii3_vision overhead_camera --ros-args -p source:=usb -p camera_index:=4
+```
+
+Con `demo:=vision`, los dos launch del Sprint 4 la arrancan solos. Para comprobar los topics:
+
+```bash
+ros2 topic list | grep aruco
+ros2 topic echo /overhead_camera/aruco_51
+```
+
+### PBI 4.2 - Navegación guiada por odometría
+
+El nodo `aruco_tour` envía cada punto del recorrido a Nav2 (`/navigate_to_pose`) en el frame
+`map`. La localización es solo por odometría: el lidar pasa por encima de la valla del
+tablero, así que no hay AMCL.
+
+En el JetBot hay que colocar el robot en el centro del tablero, mirando hacia x = 0, antes de
+arrancar el driver. Argumentos propios de esta demo en el JetBot:
+
+- `x`, `y`, `yaw`: pose inicial del robot, si no empieza en el centro.
+- `use_driver:=false`: no arranca el driver del JetBot.
+- `params_file:=...`: otro fichero de parámetros de Nav2 (por defecto, los de `nav2_bringup`).
+
+### PBI 4.3 - Navegación guiada por visión
+
+El nodo `vision_tour` usa solo lo que publica la cámara cenital, sin odometría, mapa ni Nav2:
+
+- Obtiene la pose del robot de `/overhead_camera/aruco_<ID del robot>`.
+- Obtiene los objetivos de `/overhead_camera/aruco_20..23`. El centro es el punto medio de
+  los cuatro.
+- Mueve el robot con `/cmd_vel`: gira hacia el objetivo y avanza corrigiendo el rumbo.
+- Si la cámara deja de ver el robot, lo para.
+
+Con el JetBot real, la cámara cenital va por USB al PC. Por eso el launch se ejecuta en el PC
+con `use_driver:=false` y el driver corre en el JetBot. Argumentos propios de esta demo en el
+JetBot:
+
+- `camera_index`: cámara USB (`/dev/videoN`, por defecto 4).
+- `robot_marker_height`: altura del ArUco del JetBot sobre el suelo, en metros.
+- `robot_yaw_offset`: giro del ArUco respecto al frente del robot, en radianes.
+- `marker_offset`: distancia del ArUco al centro del robot, en metros (positiva si va por
+  delante).
