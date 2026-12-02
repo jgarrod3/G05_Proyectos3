@@ -41,9 +41,12 @@ def generate_launch_description():
                               description='Orientación inicial del robot (rad)'),
         DeclareLaunchArgument('map', default_value=os.path.join(eurobot, 'maps', 'eurobot.yaml'),
                               description='Mapa del tablero'),
+        # Por defecto, los parámetros de serie de Nav2 (nav2_bringup/params/nav2_params.yaml,
+        # controlador DWB). navigation_launch.py sobreescribe su use_sim_time con 'false'.
+        # Alternativa: params_file:=<share>/g05_prii3_eurobot/config/nav2_params_jetbot.yaml
         DeclareLaunchArgument('params_file',
-                              default_value=os.path.join(pkg, 'config', 'nav2_params_jetbot.yaml'),
-                              description='Parámetros de Nav2 para el JetBot'),
+                              default_value=os.path.join(nav2, 'params', 'nav2_params.yaml'),
+                              description='Parámetros de Nav2 (por defecto, los de nav2_bringup)'),
 
         # Mapa del tablero (/map)
         Node(package='nav2_map_server', executable='map_server', name='map_server',
