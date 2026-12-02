@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Publica la cámara CSI de la Jetson en /image_raw.
-# Uso: python3 scripts_csi_camera.py [sensor_id]   (por defecto 1 = conector CAM1)
+# Uso: python3 scripts_csi_camera.py [sensor_id]   (por defecto 0; con una sola cámara siempre es 0)
 import sys
 
 import cv2
@@ -10,10 +10,12 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 
 
-def gst_pipeline(sensor_id, w=640, h=480, fps=15):
+def gst_pipeline(sensor_id, w=640, h=480):
+    # La captura tiene que usar un modo nativo del sensor (1280x720@30 es válido);
+    # nvvidconv reescala después a w x h. Pedir 640x480 al sensor da INVALID_SETTINGS.
     return (f'nvarguscamerasrc sensor-id={sensor_id} ! '
-            f'video/x-raw(memory:NVMM),width={w},height={h},framerate={fps}/1 ! '
-            'nvvidconv ! video/x-raw,format=BGRx ! videoconvert ! '
+            'video/x-raw(memory:NVMM),width=1280,height=720,framerate=30/1 ! '
+            f'nvvidconv ! video/x-raw,width={w},height={h},format=BGRx ! videoconvert ! '
             'video/x-raw,format=BGR ! appsink drop=1 max-buffers=1')
 
 
@@ -41,7 +43,7 @@ class CsiCamera(Node):
 
 def main():
     rclpy.init()
-    node = CsiCamera(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
+    node = CsiCamera(int(sys.argv[1]) if len(sys.argv) > 1 else 0)
     try:
         rclpy.spin(node)
     finally:
