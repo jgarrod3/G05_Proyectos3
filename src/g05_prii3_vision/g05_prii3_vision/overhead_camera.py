@@ -1,328 +1,473 @@
 #!/usr/bin/env python3
-"""PBI 4.1 - ArUcos del tablero Eurobot vistos por la cámara cenital.
+"""
+overhead_camera — ArUco vistos por la cámara cenital, uno por topic (PBI 4.1, Sprint 4).
 
-Por cada ArUco detectado (DICT_4X4_100) publica en /overhead_camera/aruco_<ID>
-(std_msgs/String, JSON) su id y sus coordenadas:
-
+Publica /overhead_camera/aruco_<ID>  std_msgs/String con JSON:
     {"id": 51, "x": 1.548, "y": 0.996, "yaw": -0.01, "u": 644.2, "v": 341.0}
+    x, y: m sobre el tablero (marco del reglamento: origen en una esquina, x 0–3, y 0–2)
+    yaw:  orientación del marcador en el tablero (rad; lado superior del marcador, esquina 0 → 1)
+    u, v: centro del marcador en la imagen (px)
+Si un ArUco deja de verse `marker_timeout` s (1 s), su publisher se destruye y el topic desaparece de
+`ros2 topic list`; vuelve a aparecer al detectarlo de nuevo.
 
-  x, y  posición en metros en el frame del tablero (reglamento Eurobot: origen en la
-        esquina del lado amarillo, tablero de 3 x 2 m, centro en (1.5, 1.0)).
-  yaw   orientación (rad) del eje x del marcador (esquina 0 -> esquina 1).
-  u, v  centro del marcador en la imagen (píxeles).
+Píxeles → metros (como camara_cenital de la torre):
+  1. solvePnP con las esquinas de los ArUco del tablero (20–23, posiciones conocidas) → R, t de la cámara.
+     Se recalcula en cada imagen en la que se ven al menos `min_board_markers`; si no, se usa la última buena
+     (la cámara está quieta y los robots pueden tapar alguno).
+  2. Cada marcador: su rayo (píxel sin distorsión) se corta con el plano de su altura: z = 0 para los del tablero
+     y z = `robot_marker_height` para los de los robots (51–59), que van encima del robot. Sin eso, con la cámara
+     inclinada, un marcador alto saldría desplazado decenas de cm.
 
-Si un ArUco deja de verse durante 'lost_timeout' segundos se deja de publicar y su topic
-desaparece (ros2 topic list); vuelve a aparecer al detectarlo otra vez.
+Fuente de imagen (`source`):
+  usb    cv2.VideoCapture(camera_index)          ros2 run g05_prii3_vision overhead_camera --ros-args -p source:=usb -p camera_index:=4
+  csi    nvarguscamerasrc (Jetson, como camara_torre)
+  topic  sensor_msgs/Image de `image_topic`
+  video  fichero `video_path` (pruebas sin cámara)
 
-Cómo se pasa de píxeles a metros: los ArUco fijos 20-23 están en posiciones conocidas del
-tablero. Con ellos y los parámetros intrínsecos de la cámara, solvePnP da la pose de la
-cámara respecto al tablero (se calcula una vez: la cámara está fija). Cada marcador se
-sitúa cortando el rayo de la cámara que pasa por él con el plano horizontal de su altura:
-z = 0 para los del tablero y z = robot_marker_height para los de los robots (51-59), que
-van encima del robot. Sin esa corrección de altura el robot aparecería desplazado
-(paralaje) unos 10 cm.
-
-Fuente de imagen (parámetro 'source'):
-  topic  imagen ROS (simulación: /overhead_camera/image_raw + camera_info)
-  usb    cámara USB con OpenCV (robot real), intrínsecos del fichero de calibración
+Intrínseca: `calibration_file` (YAML de camera_calibration / ~/.ros/torre/imx477_1920x1080.yaml). Sin ella, la
+focal se estima con los 4 ArUco del tablero en una sola vista (centro óptico en el centro de la imagen, sin
+distorsión); si no sale, con `hfov_deg`. Para precisión en los marcadores de los robots, calibrar.
 """
 import json
 import math
 import os
+import signal
+import threading
+import time
 
 import cv2
 import numpy as np
 import rclpy
 import yaml
-from ament_index_python.packages import get_package_share_directory
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-# Posición (x, y) en metros de los ArUco fijos del tablero Eurobot
-BOARD_ARUCOS = {
-    20: (0.6, 1.4),
-    21: (2.4, 1.4),
-    22: (0.6, 0.6),
-    23: (2.4, 0.6),
-}
-ROBOT_IDS = range(51, 60)
+DICCIONARIOS = {n: getattr(cv2.aruco, n) for n in dir(cv2.aruco) if n.startswith('DICT_')}
 
 
-def load_calibration(path):
-    """K y D de un yaml de calibración: formato OpenCV (cv2.FileStorage) o ROS."""
-    with open(path) as f:
-        first = f.readline()
-    if first.startswith('%YAML'):
-        fs = cv2.FileStorage(path, cv2.FILE_STORAGE_READ)
-        K = D = None
-        for k_name, d_name in (('camera_matrix', 'distortion_coefficients'),
-                               ('matriz_camara', 'distorsion')):
-            if not fs.getNode(k_name).empty():
-                K = fs.getNode(k_name).mat()
-                D = fs.getNode(d_name).mat()
-                break
-        fs.release()
-        if K is None:
-            raise ValueError('no hay camera_matrix ni matriz_camara')
-    else:
-        with open(path) as f:
-            data = yaml.safe_load(f)
-        K = np.array(data['camera_matrix']['data'], dtype=np.float64).reshape(3, 3)
-        D = np.array(data['distortion_coefficients']['data'], dtype=np.float64)
-    return K.astype(np.float64), D.astype(np.float64).ravel()
+class DetectorAruco:
+    """Mismo uso con la API de OpenCV < 4.7 (detectMarkers) y ≥ 4.7 (ArucoDetector)."""
 
+    def __init__(self, nombre_dic, margen_celda):
+        dic = cv2.aruco.getPredefinedDictionary(DICCIONARIOS[nombre_dic])
+        if hasattr(cv2.aruco, 'ArucoDetector'):
+            p = cv2.aruco.DetectorParameters()
+        else:
+            p = cv2.aruco.DetectorParameters_create()
+        p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        p.perspectiveRemoveIgnoredMarginPerCell = margen_celda  # marcadores pequeños y en escorzo
+        if hasattr(cv2.aruco, 'ArucoDetector'):
+            det = cv2.aruco.ArucoDetector(dic, p)
+            self._detectar = lambda g: det.detectMarkers(g)
+        else:
+            self._detectar = lambda g: cv2.aruco.detectMarkers(g, dic, parameters=p)
 
-def default_calib_path():
-    config = os.path.join(get_package_share_directory('g05_prii3_vision'), 'config')
-    for name in ('camera_calibration.yaml', 'camera_calibration.yml'):
-        path = os.path.join(config, name)
-        if os.path.exists(path):
-            return path
-    return ''
-
-
-def line_intersection(c):
-    """Centro del marcador = cruce de sus diagonales (exacto en perspectiva, a diferencia
-    de la media de las esquinas)."""
-    p = [np.append(x, 1.0) for x in c]
-    x = np.cross(np.cross(p[0], p[2]), np.cross(p[1], p[3]))
-    return x[:2] / x[2]
-
-
-def image_to_bgr(msg):
-    """sensor_msgs/Image -> imagen BGR de OpenCV (sin cv_bridge)."""
-    buf = np.frombuffer(msg.data, dtype=np.uint8)
-    if msg.encoding in ('rgb8', 'bgr8'):
-        img = buf.reshape(msg.height, msg.step)[:, :msg.width * 3].reshape(
-            msg.height, msg.width, 3)
-        return cv2.cvtColor(img, cv2.COLOR_RGB2BGR) if msg.encoding == 'rgb8' else img
-    if msg.encoding == 'mono8':
-        img = buf.reshape(msg.height, msg.step)[:, :msg.width]
-        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    raise ValueError(f'codificación no soportada: {msg.encoding}')
+    def __call__(self, gris):
+        esquinas, ids, _ = self._detectar(gris)
+        if ids is None:
+            return [], []
+        return [c.reshape(4, 2).astype(np.float64) for c in esquinas], ids.flatten().tolist()
 
 
 class OverheadCamera(Node):
-
     def __init__(self):
         super().__init__('overhead_camera')
-        self.declare_parameter('source', 'topic')            # topic | usb
-        self.declare_parameter('image_topic', '/overhead_camera/image_raw')
-        self.declare_parameter('camera_info_topic', '/overhead_camera/camera_info')
-        self.declare_parameter('camera_index', 4)            # /dev/video4 (USB)
-        self.declare_parameter('width', 1280)
-        self.declare_parameter('height', 720)
-        self.declare_parameter('fps', 15.0)
-        self.declare_parameter('calib_file', '')             # vacío = config/ del paquete
-        self.declare_parameter('robot_marker_height', 0.15)  # m (TurtleBot3 simulado)
-        self.declare_parameter('lost_timeout', 1.0)          # s sin verlo -> topic fuera
-        self.declare_parameter('show_image', True)
+        p = self.declare_parameter
+        # Fuente de imagen
+        p('source', 'usb')                 # usb | csi | topic | video
+        p('camera_index', 0)
+        p('width', 1280)
+        p('height', 720)
+        p('fps', 30)
+        p('fourcc', 'MJPG')                # USB: MJPG da más fps a alta resolución; '' = el de la cámara
+        p('sensor_id', 0)                  # csi
+        p('flip_method', 0)                # csi: 2 = girada 180°
+        p('image_topic', '/camera/image_raw')
+        p('video_path', '')
+        # Calibración
+        p('calibration_file', '')
+        p('hfov_deg', 70.0)                # solo sin calibración y si no se puede estimar la focal
+        # ArUco
+        p('dictionary', 'DICT_4X4_100')
+        p('cell_margin', 0.3)
+        p('board_ids', [20, 21, 22, 23])
+        p('board_x', [0.6, 2.4, 0.6, 2.4])   # m: centros en el tablero (reglamento Eurobot)
+        p('board_y', [1.4, 1.4, 0.6, 0.6])
+        p('board_marker_size', 0.10)          # m
+        p('min_board_markers', 2)
+        p('max_reprojection_px', 8.0)         # solvePnP con más error que esto no se acepta
+        p('robot_ids', [51, 52, 53, 54, 55, 56, 57, 58, 59])
+        p('robot_marker_height', 0.45)        # m: cara de arriba del marcador del robot. MEDIRLO con nuestros robots
+        p('marker_timeout', 1.0)              # s sin verlo: su topic desaparece
+        p('min_detections', 3)                # imágenes seguidas antes de crear su topic (falsos positivos de 1 imagen)
+        p('topic_prefix', '/overhead_camera/aruco_')
+        # Depuración
+        p('debug_image', True)                # /overhead_camera/image_debug (solo si alguien se suscribe)
+        p('debug_hz', 5.0)
+        p('show', False)                      # ventana de OpenCV
+        p('view_width', 960)                  # /overhead_camera/image para el visor (ver_camara): el ancho al que lo pinta
 
-        self.robot_h = float(self.get_parameter('robot_marker_height').value)
-        self.lost_timeout = float(self.get_parameter('lost_timeout').value)
-        self.show = bool(self.get_parameter('show_image').value)
+        g = self.g = lambda n: self.get_parameter(n).value
+        self.detectar = DetectorAruco(g('dictionary'), g('cell_margin'))
+        m = g('board_marker_size') / 2
+        # Esquinas de cada ArUco del tablero (z = 0) en el orden de OpenCV (sup-izq, sup-der, inf-der, inf-izq).
+        # En el tablero están derechos: "arriba" del marcador es +y.
+        self.tablero = {int(i): np.array([[x - m, y + m, 0], [x + m, y + m, 0], [x + m, y - m, 0], [x - m, y - m, 0]])
+                        for i, x, y in zip(g('board_ids'), g('board_x'), g('board_y'))}
+        self.robots = set(int(i) for i in g('robot_ids'))
 
-        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_100)
-        if hasattr(cv2.aruco, 'ArucoDetector'):      # OpenCV >= 4.7
-            detector = cv2.aruco.ArucoDetector(dictionary, cv2.aruco.DetectorParameters())
-            self.detect = detector.detectMarkers
+        self.K = self.D = None
+        self.calib = self.cargar_calibracion(g('calibration_file'))
+        self.R = self.t = self.C = None   # mesa → cámara, y centro de la cámara en la mesa
+        self.err_px = float('nan')
+
+        self.cerrojo = threading.Lock()
+        self.pubs = {}       # id → publisher
+        self.visto = {}      # id → time.monotonic()
+        self.rachas = {}     # id → imágenes seguidas en las que se ha visto (aún sin topic)
+        self.parar = threading.Event()
+        self.hilo = None
+        self.pub_debug = self.create_publisher(Image, '/overhead_camera/image_debug', 1)
+        # Para el visor (ver_camara): la imagen y, de cada imagen, calibración, pose de la cámara y detecciones
+        self.pub_img = self.create_publisher(Image, '/overhead_camera/image', 1)
+        self.pub_estado = self.create_publisher(String, '/overhead_camera/estado', 1)
+        self.fps, self.t_img = 0.0, None
+        self.t_debug = 0.0
+        self.bridge = None
+        self.n_img = 0
+        self.n_pose = 0
+
+        self.create_timer(0.1, self.limpiar)
+        self.create_timer(5.0, self.informe)
+
+        fuente = g('source')
+        if fuente == 'topic':
+            self.create_subscription(Image, g('image_topic'), self.imagen_cb, 1)
+        elif fuente in ('usb', 'csi', 'video'):
+            self.cap = self.abrir(fuente)
+            self.hilo = threading.Thread(target=self.bucle_captura, daemon=True)
+            self.hilo.start()
         else:
-            params = cv2.aruco.DetectorParameters_create()
-            self.detect = lambda img: cv2.aruco.detectMarkers(img, dictionary, parameters=params)
+            raise ValueError(f"source '{fuente}': usb | csi | topic | video")
+        self.get_logger().info(f'overhead_camera: fuente {fuente}, {g("dictionary")}, tablero {sorted(self.tablero)}, '
+                               f'robots {min(self.robots)}–{max(self.robots)} a {g("robot_marker_height")} m')
 
-        self.K = None          # intrínsecos (para el tamaño de imagen real)
-        self.D = None
-        self.R = None          # rotación tablero -> cámara (de solvePnP)
-        self.cam = None        # posición de la cámara en el frame del tablero
-        self.pubs = {}         # id -> publisher
-        self.last_seen = {}    # id -> instante (s)
-
-        if self.get_parameter('source').value == 'usb':
-            self.setup_usb()
+    # ───────── Imágenes ─────────
+    def abrir(self, fuente):
+        g = self.g
+        if fuente == 'usb':
+            cap = cv2.VideoCapture(int(g('camera_index')), cv2.CAP_V4L2)
+            if g('fourcc'):
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*g('fourcc')))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, g('width'))
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, g('height'))
+            cap.set(cv2.CAP_PROP_FPS, g('fps'))
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        elif fuente == 'csi':
+            w, h, f = g('width'), g('height'), g('fps')
+            tuberia = (f'nvarguscamerasrc sensor-id={g("sensor_id")} ! video/x-raw(memory:NVMM), width={w}, height={h}, '
+                       f'framerate={f}/1 ! nvvidconv flip-method={g("flip_method")} ! video/x-raw, format=BGRx ! '
+                       'videoconvert ! video/x-raw, format=BGR ! appsink drop=true max-buffers=1')
+            cap = cv2.VideoCapture(tuberia, cv2.CAP_GSTREAMER)
         else:
-            self.create_subscription(CameraInfo, self.get_parameter('camera_info_topic').value,
-                                     self.info_cb, qos_profile_sensor_data)
-            self.create_subscription(Image, self.get_parameter('image_topic').value,
-                                     self.image_cb, qos_profile_sensor_data)
-            self.min_period = 1.0 / float(self.get_parameter('fps').value)
-            self.last_t = 0.0
-        self.create_timer(0.2, self.drop_lost)
-        self.get_logger().info('Publicando en /overhead_camera/aruco_<ID>')
+            cap = cv2.VideoCapture(os.path.expanduser(g('video_path')))
+        if not cap.isOpened():
+            self.get_logger().error(f'No se puede abrir la cámara ({fuente}, índice {g("camera_index")}). '
+                                    'Mirar `v4l2-ctl --list-devices`')
+        else:
+            self.get_logger().info(f'Cámara abierta: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}×'
+                                   f'{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}')
+        return cap
 
-    # ------------------------------------------------------------- fuentes de imagen
-    def setup_usb(self):
-        cam = self.get_parameter('camera_index').value
-        self.cap = cv2.VideoCapture(cam, cv2.CAP_V4L2)
-        if not self.cap.isOpened():
-            self.get_logger().error(f'No se pudo abrir la cámara {cam}')
-            raise SystemExit(1)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.get_parameter('width').value)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.get_parameter('height').value)
-        self.calib = None
-        path = self.get_parameter('calib_file').value or default_calib_path()
-        if path:
+    def bucle_captura(self):
+        fuente = self.g('source')
+        fallos = 0
+        while rclpy.ok() and not self.parar.is_set():
+            ok, img = self.cap.read()
+            if not ok:
+                if fuente == 'video':   # en bucle
+                    self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    continue
+                fallos += 1
+                if fallos % 30 == 1:
+                    self.get_logger().warn('No llegan imágenes de la cámara: reabriendo')
+                    self.cap.release()
+                    time.sleep(1.0)
+                    self.cap = self.abrir(fuente)
+                time.sleep(0.03)
+                continue
+            fallos = 0
+            if self.parar.is_set():
+                break
             try:
-                self.calib = load_calibration(path)
-                self.get_logger().info(f'Calibración: {path}')
-            except Exception as e:  # noqa: BLE001
-                self.get_logger().warn(f'Calibración no válida ({e})')
-        self.create_timer(1.0 / float(self.get_parameter('fps').value), self.usb_loop)
+                self.procesar(img)
+            except Exception:
+                if self.parar.is_set() or not rclpy.ok():   # ROS ya apagado (Ctrl+C) a mitad de imagen
+                    break
+                raise
+            if fuente == 'video':
+                time.sleep(1.0 / max(self.g('fps'), 1))
 
-    def usb_loop(self):
-        ok, frame = self.cap.read()
-        if not ok:
-            self.get_logger().warn('Frame no leído', throttle_duration_sec=2.0)
-            return
-        if self.K is None:
-            self.K, self.D = self.usb_intrinsics(frame.shape[1], frame.shape[0])
-        self.process(frame)
+    def imagen_cb(self, msg):
+        if self.bridge is None:
+            from cv_bridge import CvBridge
+            self.bridge = CvBridge()
+        self.procesar(self.bridge.imgmsg_to_cv2(msg, 'bgr8'))
 
-    def usb_intrinsics(self, w, h):
-        if self.calib is not None:
-            K, D = self.calib
-            # La calibración puede estar hecha a otra resolución: se escala K con el
-            # centro óptico (cx ~ (ancho - 1) / 2 en la imagen de la calibración).
-            s = w / (2.0 * (K[0, 2] + 0.5))
-            K = K.copy()
-            K[:2] *= s
-            if abs(s - 1.0) > 0.05:
-                self.get_logger().info(f'Calibración reescalada x{s:.2f} a {w}x{h}')
-            return K, D
-        self.get_logger().warn('Sin calibración: intrínsecos aproximados (FOV ~ 65 grados)')
-        f = 0.8 * w
-        return np.array([[f, 0, w / 2.0], [0, f, h / 2.0], [0, 0, 1]]), np.zeros(5)
-
-    def info_cb(self, msg):
-        if self.K is None and msg.k[0] > 0:
-            self.K = np.array(msg.k, dtype=np.float64).reshape(3, 3)
-            self.D = np.array(msg.d, dtype=np.float64) if len(msg.d) else np.zeros(5)
-
-    def image_cb(self, msg):
-        now = self.now()
-        if self.K is None or now - self.last_t < self.min_period:
-            return
-        self.last_t = now
+    # ───────── Calibración ─────────
+    def cargar_calibracion(self, ruta):
+        """(K, D, ancho, alto) del YAML de camera_calibration, o None."""
+        ruta = os.path.expanduser(ruta)
+        if not ruta:
+            return None
         try:
-            frame = image_to_bgr(msg)
-        except ValueError as e:
-            self.get_logger().error(str(e), throttle_duration_sec=5.0)
-            return
-        self.process(frame)
+            with open(ruta) as f:
+                c = yaml.safe_load(f)
+            K = np.array(c['camera_matrix']['data'], float).reshape(3, 3)
+            D = np.array(c['distortion_coefficients']['data'], float)
+            self.get_logger().info(f'Intrínseca de {ruta}: f = {K[0, 0]:.1f} px')
+            return K, D, c.get('image_width'), c.get('image_height')
+        except Exception as e:
+            self.get_logger().error(f'No se puede leer la calibración {ruta}: {e}. Se estima la focal')
+            return None
 
-    # ------------------------------------------------------------------- geometría
-    def undistort(self, pts):
-        """Píxeles -> píxeles sin distorsión (misma K)."""
-        pts = np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2)
-        if not np.any(self.D):
-            return pts.reshape(-1, 2)
-        return cv2.undistortPoints(pts, self.K, self.D, P=self.K).reshape(-1, 2)
+    def preparar_intrinseca(self, w, h, esquinas, ids):
+        """K y D para imágenes de w × h. Devuelve False si todavía no se pueden tener."""
+        if self.calib is not None:
+            K, D, cw, ch = self.calib
+            K = K.copy()
+            if cw and ch and (cw, ch) != (w, h):   # misma cámara a otra resolución: se escala
+                K[0] *= w / cw
+                K[1] *= h / ch
+                self.get_logger().warn(f'Calibración de {cw}×{ch} escalada a {w}×{h}', once=True)
+            self.K, self.D = K, D
+            return True
+        # Sin calibración: focal con los ArUco del tablero (una vista, plano inclinado). Hacen falta los 4
+        obj = [self.tablero[i] for i in ids if i in self.tablero]
+        img = [c for c, i in zip(esquinas, ids) if i in self.tablero]
+        f = None
+        if len(obj) == len(self.tablero):
+            K0 = np.array([[w, 0, (w - 1) / 2], [0, w, (h - 1) / 2], [0, 0, 1]], float)
+            banderas = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO |
+                        cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K1 | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3)
+            try:
+                rms, K1, _, _, _ = cv2.calibrateCamera([np.vstack(obj).astype(np.float32)],
+                                                       [np.vstack(img).astype(np.float32)], (w, h), K0,
+                                                       np.zeros(5), flags=banderas)
+                if 0.3 * w < K1[0, 0] < 3 * w and rms < 3.0:
+                    f = K1[0, 0]
+                    self.get_logger().info(f'Sin calibración: focal estimada con el tablero {f:.0f} px '
+                                           f'(error {rms:.2f} px). Mejor calibrar la cámara')
+            except cv2.error:
+                pass
+        if f is None:
+            if len(obj) < len(self.tablero):
+                self.get_logger().warn('Sin calibración: esperando ver los 4 ArUco del tablero para estimar la focal',
+                                       throttle_duration_sec=5.0)
+                return False
+            f = (w / 2) / math.tan(math.radians(self.g('hfov_deg')) / 2)
+            self.get_logger().warn(f'Sin calibración ni estimación: focal de hfov_deg = {f:.0f} px')
+        self.K = np.array([[f, 0, (w - 1) / 2], [0, f, (h - 1) / 2], [0, 0, 1]], float)
+        self.D = np.zeros(5)
+        return True
 
-    def locate_camera(self, centers):
-        """Pose de la cámara a partir de los cuatro ArUco fijos del tablero."""
-        ids = sorted(BOARD_ARUCOS)
-        obj = np.array([[*BOARD_ARUCOS[i], 0.0] for i in ids])
-        img = np.array([centers[i] for i in ids])
-        ok, rvec, tvec = cv2.solvePnP(obj, img, self.K, None, flags=cv2.SOLVEPNP_IPPE)
+    # ───────── Pose de la cámara y marcadores ─────────
+    def pose_camara(self, esquinas, ids):
+        """solvePnP con los ArUco del tablero vistos. Actualiza R, t, C si sale bien."""
+        vistos = [(self.tablero[i], c) for c, i in zip(esquinas, ids) if i in self.tablero]
+        if len(vistos) < self.g('min_board_markers'):
+            return False
+        obj = np.vstack([o for o, _ in vistos])
+        img = np.vstack([c for _, c in vistos])
+        ok, rvec, tvec = cv2.solvePnP(obj, img, self.K, self.D, flags=cv2.SOLVEPNP_IPPE)
         if not ok:
+            return False
+        if self.R is not None:   # afinar desde la última buena
+            ok, rvec, tvec = cv2.solvePnP(obj, img, self.K, self.D, rvec, tvec, True, cv2.SOLVEPNP_ITERATIVE)
+        proy, _ = cv2.projectPoints(obj, rvec, tvec, self.K, self.D)
+        err = float(np.sqrt(np.mean(np.sum((proy.reshape(-1, 2) - img) ** 2, axis=1))))
+        R, _ = cv2.Rodrigues(rvec)
+        t = tvec.reshape(3)
+        C = -R.T @ t
+        if err > self.g('max_reprojection_px') or C[2] <= 0:   # mala, o la cámara "debajo" del tablero
+            return False
+        self.R, self.t, self.C, self.err_px = R, t, C, err
+        self.n_pose += 1
+        return True
+
+    def a_tablero(self, px, z):
+        """Píxeles (N×2) → puntos (N×2) del plano z del tablero: rayo de la cámara cortado con el plano."""
+        n = cv2.undistortPoints(px.reshape(-1, 1, 2), self.K, self.D).reshape(-1, 2)
+        rayos = self.R.T @ np.column_stack([n, np.ones(len(n))]).T   # 3×N, en el marco del tablero
+        s = (z - self.C[2]) / rayos[2]
+        return (self.C[:, None] + s * rayos)[:2].T
+
+    def medir(self, c, i):
+        z = self.g('robot_marker_height') if i in self.robots else 0.0
+        q = self.a_tablero(c, z)
+        x, y = q.mean(0)
+        v = q[1] - q[0]   # lado superior del marcador: su eje x
+        u, vv = c.mean(0)
+        return {'id': int(i), 'x': round(float(x), 3), 'y': round(float(y), 3),
+                'yaw': round(math.atan2(v[1], v[0]), 3), 'u': round(float(u), 1), 'v': round(float(vv), 1)}
+
+    def procesar(self, img):
+        self.n_img += 1
+        gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        esquinas, ids = self.detectar(gris)
+        h, w = gris.shape[:2]
+        if self.K is None and not self.preparar_intrinseca(w, h, esquinas, ids):
+            self.depurar(img, esquinas, ids, [])
             return
-        self.R, _ = cv2.Rodrigues(rvec)
-        self.cam = (-self.R.T @ tvec).ravel()
-        self.Kinv = np.linalg.inv(self.K)
-        x, y, z = self.cam
-        self.get_logger().info(
-            f'Cámara localizada en el tablero: ({x:.3f}, {y:.3f}, {z:.3f}) m')
-
-    def to_plane(self, uv, height):
-        """Punto del plano z = height que se ve en el píxel uv (ya sin distorsión)."""
-        ray = self.R.T @ self.Kinv @ np.array([uv[0], uv[1], 1.0])
-        s = (height - self.cam[2]) / ray[2]
-        return self.cam + s * ray
-
-    # ------------------------------------------------------------------ detección
-    def process(self, frame):
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        corners, ids, _ = self.detect(gray)
-        found = {}
-        if ids is not None:
-            for c, i in zip(corners, ids.flatten()):
-                c = self.undistort(c.reshape(4, 2))
-                found[int(i)] = (c, line_intersection(c))
-
+        self.pose_camara(esquinas, ids)
+        medidas = []
         if self.R is None:
-            if all(i in found for i in BOARD_ARUCOS):
-                self.locate_camera({i: found[i][1] for i in BOARD_ARUCOS})
-            else:
-                missing = [i for i in BOARD_ARUCOS if i not in found]
-                self.get_logger().warn(f'Esperando a ver los ArUco del tablero (faltan '
-                                       f'{missing})', throttle_duration_sec=3.0)
+            self.get_logger().warn(f'Sin pose de la cámara: hacen falta {self.g("min_board_markers")} ArUco del tablero '
+                                   f'{sorted(self.tablero)} a la vista', throttle_duration_sec=5.0)
+        else:
+            ahora = time.monotonic()
+            vistos = set()
+            for c, i in zip(esquinas, ids):
+                if i in vistos:   # el mismo ID dos veces en la imagen: se publica el primero
+                    continue
+                vistos.add(i)
+                m = self.medir(c, i)
+                medidas.append(m)
+                with self.cerrojo:
+                    if i not in self.pubs:
+                        self.rachas[i] = self.rachas.get(i, 0) + 1
+                        if self.rachas[i] < self.g('min_detections'):
+                            continue
+                        del self.rachas[i]
+                        self.pubs[i] = self.create_publisher(String, f'{self.g("topic_prefix")}{i}', 10)
+                        self.get_logger().info(f'ArUco {i} detectado: {self.g("topic_prefix")}{i}')
+                    self.visto[i] = ahora
+                    self.pubs[i].publish(String(data=json.dumps(m)))
+            with self.cerrojo:   # la racha de un ID sin topic se corta si no sale en esta imagen
+                for i in [i for i in self.rachas if i not in vistos]:
+                    del self.rachas[i]
+        self.depurar(img, esquinas, ids, medidas)
+        self.publicar_vista(img, esquinas, ids, medidas)
 
-        now = self.now()
-        for i, (c, center) in found.items():
-            data = {'id': i}
-            if self.R is not None:
-                h = self.robot_h if i in ROBOT_IDS else 0.0
-                p = self.to_plane(center, h)
-                c0, c1 = self.to_plane(c[0], h), self.to_plane(c[1], h)
-                data.update(x=round(float(p[0]), 3), y=round(float(p[1]), 3),
-                            yaw=round(math.atan2(c1[1] - c0[1], c1[0] - c0[0]), 3))
-            data.update(u=round(float(center[0]), 1), v=round(float(center[1]), 1))
-            self.publish(i, data)
-            self.last_seen[i] = now
-            if self.show:
-                self.draw(frame, c, data)
+    def publicar_vista(self, img, esquinas, ids, medidas):
+        """Imagen (reducida a view_width) y estado para ver_camara; solo si alguien los escucha."""
+        ahora = time.monotonic()
+        if self.t_img is not None:
+            self.fps = 0.9 * self.fps + 0.1 / max(ahora - self.t_img, 1e-3)
+        self.t_img = ahora
+        if self.pub_img.get_subscription_count() == 0 and self.pub_estado.get_subscription_count() == 0:
+            return
+        if self.bridge is None:
+            from cv_bridge import CvBridge
+            self.bridge = CvBridge()
+        h, w = img.shape[:2]
+        e = min(1.0, self.g('view_width') / w) if self.g('view_width') > 0 else 1.0
+        vista = cv2.resize(img, (round(w * e), round(h * e)), interpolation=cv2.INTER_AREA) if e < 1.0 else img
+        msg = self.bridge.cv2_to_imgmsg(vista, 'bgr8' if vista.ndim == 3 else 'mono8')
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'overhead_camera'
+        med = {m['id']: m for m in medidas}
+        with self.cerrojo:
+            publicados = set(self.pubs)
+        det = []
+        for c, i in zip(esquinas, ids):
+            d = {'id': int(i), 'esquinas': (c * e).round(1).tolist(), 'topic': i in publicados}
+            if i in med:
+                d.update(med[i], z=self.g('robot_marker_height') if i in self.robots else 0.0)
+            det.append(d)
+        K = None
+        if self.K is not None:
+            K = self.K.copy()
+            K[:2] *= e
+        estado = {
+            'stamp': [msg.header.stamp.sec, msg.header.stamp.nanosec], 'ancho': vista.shape[1], 'alto': vista.shape[0],
+            'K': None if K is None else K.flatten().tolist(), 'D': None if self.D is None else self.D.tolist(),
+            'rvec': None if self.R is None else cv2.Rodrigues(self.R)[0].flatten().tolist(),
+            'tvec': None if self.t is None else self.t.tolist(),
+            'camara': None if self.C is None else [round(float(v), 3) for v in self.C],
+            'err_px': None if math.isnan(self.err_px) else round(self.err_px, 2), 'fps': round(self.fps, 1),
+            'fuente': self.g('source'), 'calibrada': self.calib is not None,
+            'tablero': {str(i): [float(x), float(y)] for i, x, y in zip(self.g('board_ids'), self.g('board_x'), self.g('board_y'))},
+            'lado_tablero': self.g('board_marker_size'), 'robots': sorted(self.robots),
+            'altura_robot': self.g('robot_marker_height'), 'detecciones': det}
+        self.pub_img.publish(msg)
+        self.pub_estado.publish(String(data=json.dumps(estado)))
 
-        if self.show:
-            if ids is not None:
-                cv2.aruco.drawDetectedMarkers(frame, corners, ids)
-            cv2.imshow('overhead_camera', frame)
+    def cerrar(self):
+        """Para el hilo de captura y suelta la cámara antes de cerrar ROS (si no, GStreamer aborta)."""
+        # Con ros2 launch, Ctrl+C llega dos veces (terminal y launch): el segundo no puede cortar el cierre
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        self.parar.set()
+        if self.hilo is not None:
+            fin = time.monotonic() + 3.0
+            while self.hilo.is_alive() and time.monotonic() < fin:
+                try:
+                    self.hilo.join(timeout=0.1)
+                except KeyboardInterrupt:
+                    pass
+            self.cap.release()
+        if self.g('show'):
+            cv2.destroyAllWindows()
+
+    def limpiar(self):
+        """Destruye el publisher (y con él el topic) de los ArUco que llevan marker_timeout s sin verse."""
+        ahora, limite = time.monotonic(), self.g('marker_timeout')
+        with self.cerrojo:
+            for i in [i for i, t in self.visto.items() if ahora - t > limite]:
+                self.destroy_publisher(self.pubs.pop(i))
+                del self.visto[i]
+                self.get_logger().info(f'ArUco {i} perdido: {self.g("topic_prefix")}{i} eliminado')
+
+    # ───────── Depuración ─────────
+    def depurar(self, img, esquinas, ids, medidas):
+        quiere_topic = self.g('debug_image') and self.pub_debug.get_subscription_count() > 0
+        if not (quiere_topic or self.g('show')):
+            return
+        ahora = time.monotonic()
+        if ahora - self.t_debug < 1.0 / max(self.g('debug_hz'), 0.1):
+            return
+        self.t_debug = ahora
+        out = img.copy() if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        if ids:
+            cv2.aruco.drawDetectedMarkers(out, [c.reshape(1, 4, 2).astype(np.float32) for c in esquinas],
+                                          np.array(ids).reshape(-1, 1))
+        for m in medidas:
+            color = (0, 200, 255) if m['id'] in self.robots else (0, 255, 0)
+            cv2.putText(out, f'{m["id"]}: ({m["x"]:.3f}, {m["y"]:.3f}) {math.degrees(m["yaw"]):.0f} deg',
+                        (int(m['u']) + 15, int(m['v']) + 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+        estado = 'SIN POSE DE CAMARA' if self.R is None else f'reproyeccion {self.err_px:.2f} px'
+        cv2.putText(out, estado, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255) if self.R is None else (0, 255, 0), 2)
+        if quiere_topic:
+            if self.bridge is None:
+                from cv_bridge import CvBridge
+                self.bridge = CvBridge()
+            self.pub_debug.publish(self.bridge.cv2_to_imgmsg(out, 'bgr8'))
+        if self.g('show'):
+            cv2.imshow('overhead_camera', out)
             cv2.waitKey(1)
 
-    def draw(self, frame, c, data):
-        if 'x' not in data:
-            return
-        u, v = int(data['u']), int(data['v'])
-        cv2.putText(frame, f"({data['x']:.2f}, {data['y']:.2f})", (u - 45, v + 30),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
-
-    def publish(self, i, data):
-        if i not in self.pubs:
-            self.pubs[i] = self.create_publisher(String, f'/overhead_camera/aruco_{i}', 10)
-            self.get_logger().info(f'ArUco {i} detectado: /overhead_camera/aruco_{i}')
-        msg = String()
-        msg.data = json.dumps(data)
-        self.pubs[i].publish(msg)
-
-    def drop_lost(self):
-        now = self.now()
-        for i in [i for i, t in self.last_seen.items() if now - t > self.lost_timeout]:
-            self.destroy_publisher(self.pubs.pop(i))
-            del self.last_seen[i]
-            self.get_logger().info(f'ArUco {i} perdido: se retira su topic')
-
-    def now(self):
-        return self.get_clock().now().nanoseconds * 1e-9
-
-    def destroy_node(self):
-        if hasattr(self, 'cap'):
-            self.cap.release()
-        if self.show:
-            cv2.destroyAllWindows()
-        super().destroy_node()
+    def informe(self):
+        with self.cerrojo:
+            activos = sorted(self.pubs)
+        cam = ('sin pose' if self.C is None else
+               f'cámara en ({self.C[0]:.2f}, {self.C[1]:.2f}, {self.C[2]:.2f}) m, reproyección {self.err_px:.2f} px')
+        self.get_logger().info(f'{self.n_img / 5:.1f} img/s · pose con el tablero en {self.n_pose} · {cam} · '
+                               f'ArUco publicados: {activos}')
+        self.n_img = self.n_pose = 0
 
 
-def main(args=None):
-    rclpy.init(args=args)
-    node = OverheadCamera()
+def main():
+    rclpy.init()
+    nodo = OverheadCamera()
     try:
-        rclpy.spin(node)
+        rclpy.spin(nodo)
     except KeyboardInterrupt:
         pass
     finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        nodo.cerrar()
+        nodo.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

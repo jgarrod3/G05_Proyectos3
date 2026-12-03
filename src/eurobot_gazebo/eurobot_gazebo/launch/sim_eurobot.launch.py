@@ -10,7 +10,7 @@
              vision_tour: recorre los ArUco solo con la cámara, sin Nav2 ni odometría.
 
 Otros argumentos: world:=false (mundo ya abierto), tour:=false (sin el nodo del recorrido),
-aruco:=51..59 (ArUco que lleva el robot), rviz:=false, show_image:=false.
+aruco:=51..59 (ArUco que lleva el robot), rviz:=false, visor:=false (sin el visor de la cámara).
 El robot aparece en el centro del tablero (1.5, 1.0) mirando a x = 0.
 """
 import os
@@ -26,6 +26,7 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     share = get_package_share_directory('eurobot_gazebo')
+    vision_share = get_package_share_directory('g05_prii3_vision')
     launch_dir = os.path.join(share, 'launch')
     demo = LaunchConfiguration('demo')
     tour = LaunchConfiguration('tour')
@@ -49,8 +50,8 @@ def generate_launch_description():
         DeclareLaunchArgument('aruco', default_value='51',
                               description='ArUco del robot (51-59)'),
         DeclareLaunchArgument('rviz', default_value='true', description='RViz (odometria)'),
-        DeclareLaunchArgument('show_image', default_value='true',
-                              description='Ventana con lo que ve la cámara cenital (vision)'),
+        DeclareLaunchArgument('visor', default_value='true',
+                              description='Visor de la cámara cenital, ver_camara (vision)'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'eurobot_world.launch.py')),
@@ -76,14 +77,22 @@ def generate_launch_description():
              condition=when('odometria', tour)),
 
         # ------------------------------------------- PBI 4.1 + 4.3: cámara cenital
-        Node(package='g05_prii3_vision', executable='overhead_camera', output='screen',
-             parameters=[{
-                 'use_sim_time': True,
-                 'source': 'topic',
-                 'robot_marker_height': 0.15,   # ArUco encima del TurtleBot3 simulado
-                 'show_image': LaunchConfiguration('show_image'),
-             }],
+        # El mismo nodo que en la cámara real, leyendo la cámara cenital de Gazebo. Sin fichero
+        # de calibración: estima la focal con los cuatro ArUco del tablero (como con una USB).
+        Node(package='g05_prii3_vision', executable='overhead_camera', name='overhead_camera',
+             output='screen',
+             parameters=[
+                 os.path.join(vision_share, 'config', 'overhead_camera.yaml'),
+                 {
+                     'source': 'topic',
+                     'image_topic': '/overhead_camera/image_raw',
+                     'robot_marker_height': 0.15,   # ArUco encima del TurtleBot3 simulado
+                 }],
              condition=when('vision')),
+
+        Node(package='g05_prii3_vision', executable='ver_camara', name='ver_camara',
+             output='screen',
+             condition=when('vision', LaunchConfiguration('visor'))),
 
         Node(package='eurobot_gazebo', executable='vision_tour', output='screen',
              parameters=[{

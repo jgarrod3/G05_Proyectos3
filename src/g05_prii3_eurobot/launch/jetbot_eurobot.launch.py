@@ -5,8 +5,10 @@
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py use_driver:=false  # driver aparte
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py tour:=false        # sin recorrido
 
-demo:=vision: cámara cenital por USB (overhead_camera) + vision_tour, sin Nav2 ni odometría.
-La cámara va conectada al PC: lanzar en el PC con use_driver:=false y el driver en el JetBot.
+demo:=vision: cámara cenital (overhead_camera.launch.py de g05_prii3_vision: busca sola la
+cámara USB o la de la torre y abre el visor) + vision_tour, sin Nav2 ni odometría. Se lanza en
+el ordenador que tiene la cámara, con use_driver:=false y el driver en el JetBot. Si la cámara
+cenital ya está publicando en otro ordenador (camara.sh), añadir camara_cenital:=false.
 
 demo:=odometria: mapa del tablero + Nav2 (sin AMCL) + RViz + aruco_tour.
 
@@ -32,6 +34,7 @@ PKG = 'g05_prii3_eurobot'
 def generate_launch_description():
     pkg = get_package_share_directory(PKG)
     nav2 = get_package_share_directory('nav2_bringup')
+    vision = get_package_share_directory('g05_prii3_vision')
     params = {'use_sim_time': False}
     demo = LaunchConfiguration('demo')
 
@@ -69,8 +72,15 @@ def generate_launch_description():
         # demo:=vision. PENDIENTE de medir en el JetBot: altura del ArUco sobre el suelo,
         # giro del marcador respecto al frente del robot y su distancia al eje de las ruedas.
         DeclareLaunchArgument('aruco', default_value='51', description='ArUco del JetBot (51-59)'),
-        DeclareLaunchArgument('camera_index', default_value='4',
-                              description='Cámara cenital USB (/dev/videoN)'),
+        DeclareLaunchArgument('camara_cenital', default_value='true',
+                              description='Arrancar la cámara cenital (false si ya corre en '
+                                          'otro ordenador)'),
+        DeclareLaunchArgument('camara', default_value='auto',
+                              description='Cámara cenital: auto | usb | torre'),
+        DeclareLaunchArgument('camera_index', default_value='-1',
+                              description='Cámara USB (/dev/videoN); -1 = la primera'),
+        DeclareLaunchArgument('visor', default_value='true',
+                              description='Visor de la cámara cenital (ver_camara)'),
         DeclareLaunchArgument('robot_marker_height', default_value='0.10',
                               description='Altura (m) del ArUco del JetBot sobre el suelo'),
         DeclareLaunchArgument('robot_yaw_offset', default_value='0.0',
@@ -113,13 +123,16 @@ def generate_launch_description():
              condition=when('odometria', LaunchConfiguration('tour'))),
 
         # ------------------------------------------- PBI 4.1 + 4.3: cámara cenital
-        Node(package='g05_prii3_vision', executable='overhead_camera', output='screen',
-             parameters=[{
-                 'source': 'usb',
-                 'camera_index': LaunchConfiguration('camera_index'),
-                 'robot_marker_height': LaunchConfiguration('robot_marker_height'),
-             }],
-             condition=when('vision')),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(vision, 'launch', 'overhead_camera.launch.py')),
+            launch_arguments={
+                'camara': LaunchConfiguration('camara'),
+                'camera_index': LaunchConfiguration('camera_index'),
+                'robot_marker_height': LaunchConfiguration('robot_marker_height'),
+                'visor': LaunchConfiguration('visor'),
+            }.items(),
+            condition=when('vision', LaunchConfiguration('camara_cenital'))),
 
         Node(package=PKG, executable='vision_tour', output='screen',
              parameters=[{

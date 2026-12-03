@@ -1,0 +1,8 @@
+# Cámara cenital por USB. Sin calibración: la focal se estima con los ArUco del tablero.
+/**:
+  ros__parameters:
+    source: usb
+    width: 1280
+    height: 720
+    fps: 30
+    fourcc: MJPG

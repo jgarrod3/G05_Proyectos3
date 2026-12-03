@@ -54,7 +54,7 @@ Sprint 2 hay que exportarlo antes (ver su apartado).
 | `g05_prii3_move_jetbot` | 2 | Los mismos nodos para el JetBot real |
 | `g05_prii3_nav_turtlebot` | 3 | Mundo F1L3 en Gazebo, mapa y nodos de navegación (simulación) |
 | `g05_prii3_nav_jetbot` | 3 | Mapa real de F1L3 y nodos de navegación para el JetBot |
-| `g05_prii3_vision` | 4 | Cámara cenital: un topic por cada ArUco detectado (`overhead_camera`) |
+| `g05_prii3_vision` | 4 | Cámara cenital: un topic por cada ArUco detectado (`overhead_camera`) y visor (`ver_camara`) |
 | `eurobot_gazebo` | 4 | Tablero Eurobot en Gazebo y las demos del Sprint 4 en simulación |
 | `g05_prii3_eurobot` | 4 | Las demos del Sprint 4 con el JetBot real |
 | `Vision_Bueno/` (no es paquete ROS) | 2 | Calibración de la cámara y detección de ArUcos con OpenCV |
@@ -252,26 +252,33 @@ data: '{"id": 51, "x": 1.548, "y": 0.996, "yaw": -0.01, "u": 644.2, "v": 341.0}'
 - `yaw`: orientación del marcador, en radianes.
 - `u`, `v`: posición del marcador en la imagen, en píxeles.
 
-Si un ArUco deja de verse durante 1 s, su topic desaparece de `ros2 topic list` y vuelve a
+El topic de un ArUco aparece cuando se ha visto en 3 imágenes seguidas, para evitar falsos
+positivos. Si deja de verse durante 1 s, su topic desaparece de `ros2 topic list`, y vuelve a
 aparecer al detectarlo de nuevo.
 
-Para pasar de píxeles a metros, el nodo calcula la pose de la cámara (`solvePnP`) a partir de
-los ArUco 20-23, cuyas posiciones son conocidas. Después sitúa cada marcador cortando su rayo
-con el plano de su altura: el suelo para los del tablero y `robot_marker_height` para los de
-los robots, porque van encima del robot.
+Para pasar de píxeles a metros, el nodo calcula la pose de la cámara (`solvePnP`) con las
+esquinas de los ArUco 20-23, cuyas posiciones son conocidas; basta con ver 2 de los 4.
+Después sitúa cada marcador cortando su rayo con el plano de su altura: el suelo para los del
+tablero y `robot_marker_height` para los de los robots, porque van encima del robot. Si la
+cámara no está calibrada, estima la focal al arrancar con los cuatro ArUco del tablero.
 
-Con la cámara cenital por USB:
-
-```bash
-ros2 run g05_prii3_vision overhead_camera --ros-args -p source:=usb -p camera_index:=4
-```
-
-Con `demo:=vision`, los dos launch del Sprint 4 la arrancan solos. Para comprobar los topics:
+Para lanzarlo con la cámara real (busca sola la primera cámara USB o, si no hay, la CSI de la
+torre, y abre el visor):
 
 ```bash
-ros2 topic list | grep aruco
-ros2 topic echo /overhead_camera/aruco_51
+./camara.sh robot_marker_height:=<altura del ArUco del robot en m>
 ```
+
+Para la demostración del PBI, desde otra terminal:
+
+```bash
+./camara.sh topics      # = ros2 topic list | grep aruco
+./camara.sh echo 51     # = ros2 topic echo /overhead_camera/aruco_51
+```
+
+Con `demo:=vision`, los dos launch del Sprint 4 arrancan la cámara solos. La documentación
+completa del paquete (opciones, visor, calibración, problemas frecuentes) está en
+[src/g05_prii3_vision/README.md](src/g05_prii3_vision/README.md).
 
 ### PBI 4.2 - Navegación guiada por odometría
 
@@ -296,11 +303,15 @@ El nodo `vision_tour` usa solo lo que publica la cámara cenital, sin odometría
 - Mueve el robot con `/cmd_vel`: gira hacia el objetivo y avanza corrigiendo el rumbo.
 - Si la cámara deja de ver el robot, lo para.
 
-Con el JetBot real, la cámara cenital va por USB al PC. Por eso el launch se ejecuta en el PC
-con `use_driver:=false` y el driver corre en el JetBot. Argumentos propios de esta demo en el
+Con el JetBot real, el launch se ejecuta en el ordenador que tiene la cámara cenital, con
+`use_driver:=false`, y el driver corre en el JetBot. Argumentos propios de esta demo en el
 JetBot:
 
-- `camera_index`: cámara USB (`/dev/videoN`, por defecto 4).
+- `camara_cenital:=false`: no arranca la cámara cenital, porque ya está publicando en otro
+  ordenador (por ejemplo, con `camara.sh` en la torre).
+- `camara`: `auto` (por defecto), `usb` o `torre`.
+- `camera_index`: cámara USB (`/dev/videoN`; por defecto, la primera que haya).
+- `visor:=false`: sin la ventana del visor.
 - `robot_marker_height`: altura del ArUco del JetBot sobre el suelo, en metros.
 - `robot_yaw_offset`: giro del ArUco respecto al frente del robot, en radianes.
 - `marker_offset`: distancia del ArUco al centro del robot, en metros (positiva si va por

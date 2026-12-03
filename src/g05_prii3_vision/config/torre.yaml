@@ -1,0 +1,10 @@
+# Cámara de la torre: IMX477 por CSI (nvarguscamerasrc), montada al revés, con su calibración intrínseca.
+/**:
+  ros__parameters:
+    source: csi
+    sensor_id: 0
+    width: 1920
+    height: 1080
+    fps: 30
+    flip_method: 2
+    calibration_file: ~/.ros/torre/imx477_1920x1080.yaml
