@@ -31,6 +31,22 @@ def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
 
+def homografia(src, dst):
+    """Homografía (3x3) que lleva los 4 puntos src (píxeles) a dst (m en el suelo)."""
+    a, b = [], []
+    for (u, v), (x, y) in zip(src, dst):
+        a.append([u, v, 1, 0, 0, 0, -u * x, -v * x])
+        a.append([0, 0, 0, u, v, 1, -u * y, -v * y])
+        b += [x, y]
+    h = np.linalg.solve(np.array(a, float), np.array(b, float))
+    return np.append(h, 1.0).reshape(3, 3)
+
+
+def aplicar(H, u, v):
+    p = H @ np.array([u, v, 1.0])
+    return p[0] / p[2], p[1] / p[2]
+
+
 def clamp(x, lim):
     return max(-lim, min(lim, x))
 
@@ -77,6 +93,14 @@ class VisionTour(Node):
         # Los ArUco del tablero no se mueven: su posición es la media de sus primeras
         # board_samples lecturas y después se deja de escuchar su topic
         self.declare_parameter('board_samples', 10)
+        # Paralaje: la cámara sitúa el ArUco del robot cortando su rayo a la altura
+        # camera_marker_height (la que tenga configurada, 0.45 m por defecto en la torre). Si
+        # el ArUco del robot está a otra altura (marker_height, medida a mano), su posición
+        # sale desplazada. vision_tour la corrige: con los píxeles de los ArUco del tablero
+        # sabe dónde cae en el suelo el píxel del robot; la recta suelo -> punto publicado es
+        # el rayo, y se corta a marker_height. marker_height < 0: sin corrección.
+        self.declare_parameter('camera_marker_height', 0.45)  # m
+        self.declare_parameter('marker_height', -1.0)         # m
 
         p = lambda n: self.get_parameter(n).value  # noqa: E731
         self.robot_id = int(p('robot_id'))
@@ -100,10 +124,16 @@ class VisionTour(Node):
         self.pose_timeout = float(p('pose_timeout'))
         self.pause = float(p('pause'))
         self.board_n = int(p('board_samples'))
+        self.h_cam = float(p('camera_marker_height'))
+        self.h_real = float(p('marker_height'))
+        self.corregir = self.h_real >= 0.0 and abs(self.h_real - self.h_cam) > 1e-3
 
         self.raw = None            # ArUco del robot: (x, y, yaw, instante)
         self.markers = {}          # id -> (x, y) fijo de cada ArUco del tablero
-        self.lecturas = {}         # id -> [(x, y)] hasta tener board_samples
+        self.lecturas = {}         # id -> [(x, y, u, v)] hasta tener board_samples
+        self.pixeles = {}          # id -> (u, v) fijo de cada ArUco del tablero
+        self.H = None              # homografía píxel -> suelo (z = 0)
+        self.raw_cam = None        # última posición del robot tal cual la publica la cámara
         self.subs = {i: self.create_subscription(String, f'/overhead_camera/aruco_{i}',
                                                  lambda m, i=i: self.marker_cb(i, m), 10)
                      for i in set(BOARD_IDS + self.tour)}
@@ -131,19 +161,36 @@ class VisionTour(Node):
         if 'x' not in d or i in self.markers:
             return
         lec = self.lecturas.setdefault(i, [])
-        lec.append((d['x'], d['y']))
+        lec.append((d['x'], d['y'], d.get('u'), d.get('v')))
         if len(lec) >= self.board_n:
             x = sum(q[0] for q in lec) / len(lec)
             y = sum(q[1] for q in lec) / len(lec)
             self.markers[i] = (x, y)
+            if all(q[2] is not None for q in lec):
+                self.pixeles[i] = (sum(q[2] for q in lec) / len(lec),
+                                   sum(q[3] for q in lec) / len(lec))
             self.destroy_subscription(self.subs.pop(i))
             self.get_logger().info(f'ArUco {i} fijado en ({x:.3f}, {y:.3f}) m con {len(lec)} '
                                    'lecturas; ya no se lee más')
+            if self.corregir and self.H is None and all(j in self.pixeles for j in BOARD_IDS):
+                self.H = homografia([self.pixeles[j] for j in BOARD_IDS],
+                                    [self.markers[j] for j in BOARD_IDS])
+                self.get_logger().info(
+                    f'Corrección de altura: la cámara pone el ArUco del robot a '
+                    f'{self.h_cam:.2f} m y está a {self.h_real:.2f} m')
 
     def robot_cb(self, msg):
         d = json.loads(msg.data)
         if 'x' in d:
-            self.raw = (d['x'], d['y'], d['yaw'], self.now())
+            x, y = d['x'], d['y']
+            self.raw_cam = (x, y)
+            if self.corregir:
+                if self.H is None or 'u' not in d:
+                    return             # hasta tener el tablero no se puede corregir
+                x0, y0 = aplicar(self.H, d['u'], d['v'])   # donde el rayo toca el suelo
+                f = self.h_real / self.h_cam
+                x, y = x0 + (x - x0) * f, y0 + (y - y0) * f
+            self.raw = (x, y, d['yaw'], self.now())
             if self.state == 'cal_rot':
                 self.cal['rot'].append(self.raw[:3])
             elif self.state == 'settle' and self.now() - self.t_state >= self.settle_time:
@@ -278,6 +325,11 @@ class VisionTour(Node):
         if self.state == 'wait':
             if robot_ok and all(i in self.markers for i in BOARD_IDS):
                 self.get_logger().info('Robot y ArUco del tablero localizados. Arrancando.')
+                cx, cy = self.raw_cam
+                self.get_logger().info(
+                    f'ArUco del robot en ({self.raw[0]:.3f}, {self.raw[1]:.3f}) m'
+                    + (f' (la cámara lo publica en ({cx:.3f}, {cy:.3f}))' if self.corregir
+                       else ''))
                 if self.auto_cal:
                     self.cal = {'start': self.raw[:3]}
                     self.get_logger().info('Autocalibración: avanza, vuelve y da una vuelta')

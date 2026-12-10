@@ -120,6 +120,14 @@ def generate_launch_description():
                  'goal_tolerance': LaunchConfiguration('tolerancia'),
                  'final_tolerance': PythonExpression([LaunchConfiguration('tolerancia'),
                                                       ' + 0.01']),
+                 # Corrección de altura: la cámara cenital sitúa el ArUco del robot a
+                 # camera_marker_height (la nuestra, si la arranca este launch; la de la torre,
+                 # altura_camara, si no) y en realidad está a robot_marker_height
+                 'marker_height': LaunchConfiguration('robot_marker_height'),
+                 'camera_marker_height': PythonExpression([
+                     '(', LaunchConfiguration('robot_marker_height'), ") if '",
+                     LaunchConfiguration('camara_cenital'), "'.lower() == 'true' else (",
+                     LaunchConfiguration('altura_camara'), ')']),
              }],
              condition=when('vision', LaunchConfiguration('tour'))),
     ]
@@ -181,7 +189,11 @@ def generate_launch_description():
         DeclareLaunchArgument('visor', default_value='true',
                               description='Visor de la cámara cenital (ver_camara)'),
         DeclareLaunchArgument('robot_marker_height', default_value='0.10',
-                              description='Altura (m) del ArUco del JetBot sobre el suelo'),
+                              description='Altura (m) del ArUco del JetBot sobre el suelo. '
+                                          'MEDIRLA: de ella depende dónde para el robot'),
+        DeclareLaunchArgument('altura_camara', default_value='0.45',
+                              description='robot_marker_height con el que corre la cámara de '
+                                          'la torre (camara_cenital:=false); 0.45 por defecto'),
         DeclareLaunchArgument('robot_yaw_offset', default_value='0.0',
                               description='Orientación del robot = yaw del ArUco + esto (rad)'),
         DeclareLaunchArgument('marker_offset', default_value='0.0',

@@ -331,6 +331,14 @@ El nodo `vision_tour` usa solo lo que publica la cámara cenital, sin odometría
   las 10 primeras lecturas de cada uno (`board_samples`) y deja de escuchar esos topics; así
   no importa que el robot los tape al pasar por encima. El centro es el punto medio de los
   cuatro.
+- **Corrección de altura del ArUco del robot.** La cámara sitúa el ArUco del robot cortando
+  su rayo a la altura `robot_marker_height` con la que se lanzó (0,45 m por defecto en la
+  torre). Si el ArUco del JetBot está a otra altura, la posición publicada sale desplazada
+  hacia fuera de la vertical de la cámara (unos 20 cm en el centro del tablero). vision_tour lo
+  corrige sin tocar la cámara: con los píxeles de los ArUco del tablero calcula dónde cae en
+  el suelo el píxel del robot, y corta la recta suelo → punto publicado a la altura real. En
+  el JetBot: `robot_marker_height:=<altura medida>` y, si la torre no usa 0,45,
+  `altura_camara:=<la de la torre>`. En simulación se prueba con `altura_camara:=0.45`.
 - Mueve el robot con `/cmd_vel`: gira hacia el objetivo y avanza corrigiendo el rumbo.
 - Si la cámara deja de ver el robot, lo para.
 - **Precisión en cada objetivo:** los últimos 10 cm los hace despacio y para al entrar en 2 cm

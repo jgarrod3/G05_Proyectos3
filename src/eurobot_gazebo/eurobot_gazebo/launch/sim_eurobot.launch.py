@@ -52,6 +52,10 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='true', description='RViz (odometria)'),
         DeclareLaunchArgument('visor', default_value='true',
                               description='Visor de la cámara cenital, ver_camara (vision)'),
+        DeclareLaunchArgument('altura_camara', default_value='0.15',
+                              description='Altura (m) a la que la cámara sitúa el ArUco del '
+                                          'robot. El real está a 0.15; 0.45 = como la torre '
+                                          'del laboratorio (vision_tour lo corrige)'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'eurobot_world.launch.py')),
@@ -86,7 +90,7 @@ def generate_launch_description():
                  {
                      'source': 'topic',
                      'image_topic': '/overhead_camera/image_raw',
-                     'robot_marker_height': 0.15,   # ArUco encima del TurtleBot3 simulado
+                     'robot_marker_height': LaunchConfiguration('altura_camara'),
                  }],
              condition=when('vision')),
 
@@ -100,6 +104,8 @@ def generate_launch_description():
                  'robot_id': aruco,
                  'robot_yaw_offset': 3.14159265,
                  'marker_offset': -0.05,
+                 'marker_height': 0.15,     # ArUco encima del TurtleBot3 simulado
+                 'camera_marker_height': LaunchConfiguration('altura_camara'),
              }],
              condition=when('vision', tour)),
     ])
