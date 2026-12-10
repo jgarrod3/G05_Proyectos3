@@ -67,25 +67,11 @@ def generate_launch_description():
 
     odom = when('odometria')
 
-    # Los parámetros de Nav2 usan topics absolutos (/odom en bt_navigator y, en los de serie,
-    # /scan en los costmaps): se pasan a relativos para que se resuelvan dentro del namespace.
-    # Además, ajustes para el JetBot, como argumentos de este launch:
-    #  - xy_goal_tolerance (tolerancia_nav): a qué distancia da cada ArUco por alcanzado.
-    #  - rotate_to_heading_angular_vel (velocidad_giro): giro en el sitio de RPP; tiene que
-    #    superar la zona muerta de los motores.
-    #  - controller_frequency: a 20 Hz el JetBot no llega ("Control loop missed its rate").
-    #  - default_server_timeout: con 20 ms, al ir cargado, el árbol de comportamiento creía que
-    #    follow_path no respondía y lanzaba la recuperación (giro de 90°).
+    # Los parámetros de Nav2 usan /odom (absoluto) en bt_navigator: se pasa a relativo para
+    # que se resuelva dentro del namespace. El resto, en config/nav2_params_jetbot.yaml.
     nav2_params = RewrittenYaml(
         source_file=LaunchConfiguration('params_file'),
-        param_rewrites={
-            'odom_topic': 'odom',
-            'topic': 'scan',
-            'xy_goal_tolerance': LaunchConfiguration('tolerancia_nav'),
-            'controller_frequency': LaunchConfiguration('frecuencia_control'),
-            'rotate_to_heading_angular_vel': LaunchConfiguration('velocidad_giro'),
-            'default_server_timeout': '200',
-        },
+        param_rewrites={'odom_topic': 'odom'},
         convert_types=True)
 
     # Lo que va dentro del namespace del robot
@@ -184,14 +170,6 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false',
                               description='true solo para probar este launch contra Gazebo '
                                           '(eurobot_gazebo jetbot_sim_bridge)'),
-        DeclareLaunchArgument('tolerancia_nav', default_value='0.03',
-                              description='Distancia (m) a la que Nav2 da por alcanzado cada '
-                                          'ArUco'),
-        DeclareLaunchArgument('velocidad_giro', default_value='0.5',
-                              description='Velocidad (rad/s) de giro en el sitio al encarar '
-                                          'cada tramo; subirla si el robot no llega a girar'),
-        DeclareLaunchArgument('frecuencia_control', default_value='10.0',
-                              description='Hz del controlador de Nav2 (de serie 20)'),
         DeclareLaunchArgument('x', default_value='1.5', description='x inicial del robot (m)'),
         DeclareLaunchArgument('y', default_value='1.0', description='y inicial del robot (m)'),
         DeclareLaunchArgument('yaw', default_value='3.14159',

@@ -325,26 +325,25 @@ source install/setup.bash
 ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria rviz:=false
 ```
 
-En cada ArUco se para 1 s y el log dice a cuántos cm ha llegado según la odometría; al final,
-el resumen con el error medio y máximo. Si Nav2 aborta un objetivo, lo reintenta una vez.
+`aruco_tour` usa la API de Nav2 para Python (`nav2_simple_commander.BasicNavigator`): envía cada
+objetivo con `goToPose` y espera a que termine. Solo odometría: sin AMCL (la TF map -> odom es
+fija) ni lidar.
 
-**Nav2 en el JetBot** ([config/nav2_params_jetbot.yaml](src/g05_prii3_eurobot/config/nav2_params_jetbot.yaml)):
+**Nav2 en el JetBot** (`navigation_launch.py` de `nav2_bringup` con
+[config/nav2_params_jetbot.yaml](src/g05_prii3_eurobot/config/nav2_params_jetbot.yaml)):
 
 - **Controlador Regulated Pure Pursuit, no DWB.** Los motores del JetBot no se mueven por
   debajo de ~0,08 m/s (zona muerta). DWB frena al acercarse al objetivo, el robot se quedaba
-  parado a 10-25 cm y Nav2 entraba en recuperaciones (giros y marcha atrás). RPP tiene velocidad
-  mínima de aproximación (`min_approach_linear_velocity` 0,08) y gira en el sitio a velocidad
-  fija (`velocidad_giro`). Su `max_angular_accel` es alto porque RPP acelera el giro desde la
-  velocidad que mide la odometría: con poca aceleración pedía menos de la zona muerta, el robot
-  no giraba y se quedaba bloqueado.
-- **Orientación final libre:** el PBI pide llegar a cada ArUco; el giro se hace al empezar el
-  tramo siguiente.
-- **Costmaps solo con el mapa**, sin lidar: da igual que el lidar falle al arrancar y la
-  Jetson va menos cargada. Controlador a 10 Hz.
+  parado a 10-25 cm y Nav2 entraba en recuperaciones. RPP tiene velocidad mínima de
+  aproximación (0,08 m/s) y gira en el sitio a velocidad fija (0,5 rad/s).
+- **Árbol de la propia Nav2 `navigate_w_replanning_only_if_path_becomes_invalid`:** planifica
+  una vez y sin recuperaciones. En el JetBot, con el árbol por defecto, la Jetson saturada daba
+  timeouts y saltaban giros de recuperación a mitad de camino.
+- **Llega a 3 cm de cada ArUco**, con la orientación final libre.
+- **Costmaps solo con el mapa** y controlador a 10 Hz.
 
-Probado contra Gazebo con el mismo launch del JetBot y la zona muerta simulada
-(`eurobot_gazebo jetbot_sim_bridge`): 5/5, error real de 1,2-1,9 cm, también con una zona
-muerta de 0,08 m/s y 0,5 rad/s.
+Probado contra Gazebo con el mismo launch del JetBot y una zona muerta de 0,08 m/s y
+0,5 rad/s (`eurobot_gazebo jetbot_sim_bridge`): 5/5, error real de 1,9 a 2,4 cm.
 
 ```bash
 # Prueba en simulación del launch del JetBot (dominio aparte para no mezclarse con el lab)
@@ -358,9 +357,6 @@ ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria use_drive
 Argumentos de esta demo en el JetBot:
 
 - `x`, `y`, `yaw`: pose inicial del robot, si no empieza en el centro.
-- `tolerancia_nav` (0,03 m): distancia a la que da cada ArUco por alcanzado. Si se queda
-  atascado muy cerca sin acabar de llegar, subirla a 0,05.
-- `velocidad_giro` (0,5 rad/s): si al encarar un tramo no gira, subirla (0,7).
 - `use_driver:=false`: no arranca el driver del JetBot (tiene que estar ya corriendo en `/g05`).
 - `params_file:=...`: otro fichero de parámetros de Nav2.
 
