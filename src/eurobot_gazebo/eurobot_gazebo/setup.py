@@ -35,6 +35,8 @@ setup(
         'console_scripts': [
             'aruco_tour = eurobot_gazebo.aruco_tour:main',      # PBI 4.2 (odometría)
             'vision_tour = eurobot_gazebo.vision_tour:main',    # PBI 4.3 (cámara cenital)
+            # Prueba del launch del JetBot contra Gazebo (namespace, odometría, zona muerta)
+            'jetbot_sim_bridge = eurobot_gazebo.jetbot_sim_bridge:main',
         ],
     },
 )

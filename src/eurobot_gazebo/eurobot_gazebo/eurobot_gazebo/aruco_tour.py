@@ -13,7 +13,10 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
+from rclpy.duration import Duration
 from rclpy.node import Node
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformListener
 
 # Coordenadas del reglamento Eurobot (frame 'map'): tablero de 0-3 x 0-2 m.
 CENTER = (1.5, 1.0)
@@ -54,7 +57,30 @@ class ArucoTour(Node):
 
     def __init__(self):
         super().__init__('aruco_tour')
+        self.declare_parameter('pause', 1.0)        # s parado en cada ArUco
+        self.declare_parameter('retries', 1)        # reintentos si Nav2 aborta un objetivo
+        self.declare_parameter('base_frame', 'base_footprint')
+        self.pause = float(self.get_parameter('pause').value)
+        self.retries = int(self.get_parameter('retries').value)
+        self.base_frame = self.get_parameter('base_frame').value
         self.client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        # Para medir a qué distancia se queda de cada objetivo (según la odometría)
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+
+    def error_to(self, x, y):
+        """Distancia (m) del robot a (x, y) según la TF map -> base, o None."""
+        end = time.time() + 1.0
+        while time.time() < end:
+            rclpy.spin_once(self, timeout_sec=0.05)
+            try:
+                t = self.tf_buffer.lookup_transform('map', self.base_frame, Time(),
+                                                    timeout=Duration(seconds=0.0))
+                return math.hypot(t.transform.translation.x - x,
+                                  t.transform.translation.y - y)
+            except Exception:  # noqa: BLE001 (aún no hay TF)
+                continue
+        return None
 
     def make_pose(self, x, y, yaw):
         p = PoseStamped()
@@ -72,7 +98,26 @@ class ArucoTour(Node):
             throttle_duration_sec=2.0)
 
     def go_to(self, name, x, y, yaw):
-        """Envía un objetivo y bloquea hasta su resultado. Devuelve True si se alcanza."""
+        """Envía un objetivo (con reintentos si Nav2 lo aborta). Devuelve (ok, error)."""
+        for intento in range(self.retries + 1):
+            if intento:
+                self.get_logger().warn(f'  {name}: reintento {intento}/{self.retries}')
+            ok = self.go_to_once(name, x, y, yaw)
+            if ok is None:          # rechazado: no tiene sentido reintentar
+                break
+            if ok:
+                break
+        err = self.error_to(x, y)
+        txt = f'{100 * err:.1f} cm' if err is not None else '?'
+        if ok:
+            self.get_logger().info(f'{name}: ALCANZADO, a {txt} según la odometría')
+            t_end = time.time() + self.pause
+            while time.time() < t_end:
+                rclpy.spin_once(self, timeout_sec=0.05)
+        return bool(ok), err
+
+    def go_to_once(self, name, x, y, yaw):
+        """Envía un objetivo y bloquea hasta su resultado: True, False o None (rechazado)."""
         self.get_logger().info(
             f'-> {name}: ({x:.2f}, {y:.2f}, yaw {math.degrees(yaw):.0f} grados)')
         # El servidor de la acción existe antes de que Nav2 termine de activarse y hasta
@@ -90,13 +135,12 @@ class ArucoTour(Node):
             time.sleep(2.0)
         else:
             self.get_logger().error(f'{name}: FALLADO (objetivo rechazado por Nav2)')
-            return False
+            return None
 
         result_future = handle.get_result_async()
         rclpy.spin_until_future_complete(self, result_future)
         status = result_future.result().status
         if status == GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().info(f'{name}: ALCANZADO')
             return True
         self.get_logger().error(
             f'{name}: FALLADO ({STATUS_NAMES.get(status, "status=%d" % status)})')
@@ -109,13 +153,17 @@ class ArucoTour(Node):
                 return
             self.get_logger().info('  ...Nav2 aún no está listo')
 
-        results = [(g[0], self.go_to(*g)) for g in build_goals()]
+        results = [(g[0], *self.go_to(*g)) for g in build_goals()]
 
         self.get_logger().info('===== Resumen =====')
-        for name, ok in results:
-            self.get_logger().info(f'  {name:9s}: {"ALCANZADO" if ok else "FALLADO"}')
-        n_ok = sum(ok for _, ok in results)
-        self.get_logger().info(f'{n_ok}/{len(results)} objetivos alcanzados')
+        for name, ok, err in results:
+            txt = f' (a {100 * err:.1f} cm según la odometría)' if err is not None else ''
+            self.get_logger().info(f'  {name:9s}: {"ALCANZADO" if ok else "FALLADO"}{txt}')
+        n_ok = sum(ok for _, ok, _ in results)
+        errs = [e for _, ok, e in results if ok and e is not None]
+        media = f'; error medio {100 * sum(errs) / len(errs):.1f} cm, máximo ' \
+                f'{100 * max(errs):.1f} cm' if errs else ''
+        self.get_logger().info(f'{n_ok}/{len(results)} objetivos alcanzados{media}')
 
 
 def main(args=None):

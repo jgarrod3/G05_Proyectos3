@@ -46,7 +46,8 @@ def generate_launch_description():
     pkg = get_package_share_directory(PKG)
     nav2 = get_package_share_directory('nav2_bringup')
     vision = get_package_share_directory('g05_prii3_vision')
-    params = {'use_sim_time': False}
+    sim_time = LaunchConfiguration('use_sim_time')
+    params = {'use_sim_time': sim_time}
     demo = LaunchConfiguration('demo')
     namespace = LaunchConfiguration('namespace')
 
@@ -66,10 +67,12 @@ def generate_launch_description():
 
     odom = when('odometria')
 
-    # Los parámetros de serie de Nav2 usan dos topics absolutos (/odom en bt_navigator y /scan
-    # en los costmaps): se pasan a relativos para que se resuelvan dentro del namespace.
-    # Además, tres ajustes para el JetBot (probado en el laboratorio el 2026-12-10):
-    #  - xy_goal_tolerance: de serie 0.25 m, daba los ArUco por alcanzados a 24 cm.
+    # Los parámetros de Nav2 usan topics absolutos (/odom en bt_navigator y, en los de serie,
+    # /scan en los costmaps): se pasan a relativos para que se resuelvan dentro del namespace.
+    # Además, ajustes para el JetBot, como argumentos de este launch:
+    #  - xy_goal_tolerance (tolerancia_nav): a qué distancia da cada ArUco por alcanzado.
+    #  - rotate_to_heading_angular_vel (velocidad_giro): giro en el sitio de RPP; tiene que
+    #    superar la zona muerta de los motores.
     #  - controller_frequency: a 20 Hz el JetBot no llega ("Control loop missed its rate").
     #  - default_server_timeout: con 20 ms, al ir cargado, el árbol de comportamiento creía que
     #    follow_path no respondía y lanzaba la recuperación (giro de 90°).
@@ -80,6 +83,7 @@ def generate_launch_description():
             'topic': 'scan',
             'xy_goal_tolerance': LaunchConfiguration('tolerancia_nav'),
             'controller_frequency': LaunchConfiguration('frecuencia_control'),
+            'rotate_to_heading_angular_vel': LaunchConfiguration('velocidad_giro'),
             'default_server_timeout': '200',
         },
         convert_types=True)
@@ -114,7 +118,7 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(nav2, 'launch', 'navigation_launch.py')),
             launch_arguments={'namespace': namespace,
-                              'use_sim_time': 'false',
+                              'use_sim_time': sim_time,
                               'params_file': nav2_params,
                               'autostart': 'true'}.items(),
             condition=odom),
@@ -177,9 +181,15 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('tour', default_value='true',
                               description='Lanzar el nodo del recorrido'),
-        DeclareLaunchArgument('tolerancia_nav', default_value='0.05',
+        DeclareLaunchArgument('use_sim_time', default_value='false',
+                              description='true solo para probar este launch contra Gazebo '
+                                          '(eurobot_gazebo jetbot_sim_bridge)'),
+        DeclareLaunchArgument('tolerancia_nav', default_value='0.03',
                               description='Distancia (m) a la que Nav2 da por alcanzado cada '
-                                          'ArUco (de serie 0.25)'),
+                                          'ArUco'),
+        DeclareLaunchArgument('velocidad_giro', default_value='0.5',
+                              description='Velocidad (rad/s) de giro en el sitio al encarar '
+                                          'cada tramo; subirla si el robot no llega a girar'),
         DeclareLaunchArgument('frecuencia_control', default_value='10.0',
                               description='Hz del controlador de Nav2 (de serie 20)'),
         DeclareLaunchArgument('x', default_value='1.5', description='x inicial del robot (m)'),
@@ -188,12 +198,15 @@ def generate_launch_description():
                               description='Orientación inicial del robot (rad)'),
         DeclareLaunchArgument('map', default_value=os.path.join(pkg, 'maps', 'eurobot.yaml'),
                               description='Mapa del tablero'),
-        # Por defecto, los parámetros de serie de Nav2 (nav2_bringup/params/nav2_params.yaml,
-        # controlador DWB). navigation_launch.py sobreescribe su use_sim_time con 'false'.
-        # Alternativa: params_file:=<share>/g05_prii3_eurobot/config/nav2_params_jetbot.yaml
+        # Parámetros de Nav2 para el JetBot: controlador Regulated Pure Pursuit (no DWB) y
+        # costmaps solo con el mapa (sin lidar). DWB frena al acercarse al objetivo por debajo
+        # de la zona muerta de los motores del JetBot y se quedaba a 10-25 cm sin llegar;
+        # RPP tiene velocidad mínima de aproximación y gira en el sitio a velocidad fija.
+        # Probado contra Gazebo con la zona muerta simulada (eurobot_gazebo jetbot_sim_bridge).
         DeclareLaunchArgument('params_file',
-                              default_value=os.path.join(nav2, 'params', 'nav2_params.yaml'),
-                              description='Parámetros de Nav2 (por defecto, los de nav2_bringup)'),
+                              default_value=os.path.join(pkg, 'config',
+                                                         'nav2_params_jetbot.yaml'),
+                              description='Parámetros de Nav2 (por defecto, RPP para el JetBot)'),
 
         # demo:=vision. Altura del ArUco del JetBot medida en el laboratorio: 0,19 m.
         # El giro del marcador y su desplazamiento respecto al centro del robot los mide

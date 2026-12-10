@@ -101,8 +101,11 @@ controller_server:
     general_goal_checker:
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: True
-      xy_goal_tolerance: 0.10
-      yaw_goal_tolerance: 0.25  # ~14 grados: con menos se pasaba y oscilaba
+      xy_goal_tolerance: 0.05   # el launch lo sobreescribe con tolerancia_nav
+      # Orientación final libre: el PBI pide llegar a cada ArUco, no con un ángulo. Con
+      # 0.25 rad, RPP se pasaba al girar en el sitio y oscilaba; ahora el giro lo hace al
+      # empezar el tramo siguiente (rotate_to_heading) y lo que se pase lo corrige al avanzar
+      yaw_goal_tolerance: 3.15
 
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
@@ -125,7 +128,11 @@ controller_server:
       use_rotate_to_heading: true
       rotate_to_heading_angular_vel: 0.5  # RPP no frena al acercarse al angulo: mas lento = menos sobregiro
       rotate_to_heading_min_angle: 0.5
-      max_angular_accel: 2.0
+      # RPP acelera el giro desde la velocidad que MIDE la odometría: con 2.0 (a 10 Hz) pedía
+      # 0.2 rad/s, el JetBot no se mueve con tan poco (zona muerta), la odometría seguía en 0
+      # y se quedaba bloqueado sin girar ("Failed to make progress"). Alto = gira ya a
+      # rotate_to_heading_angular_vel; el velocity_smoother ya limita la aceleración real.
+      max_angular_accel: 10.0
       allow_reversing: false
       max_robot_pose_search_dist: 10.0
       use_interpolation: true
@@ -151,7 +158,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 8.0
-        inflation_radius: 0.12
+        inflation_radius: 0.15
       always_send_full_costmap: True
 
 global_costmap:
@@ -172,7 +179,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 8.0
-        inflation_radius: 0.12
+        inflation_radius: 0.15
       always_send_full_costmap: True
 
 planner_server:

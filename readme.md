@@ -315,12 +315,54 @@ El nodo `aruco_tour` envía cada punto del recorrido a Nav2 (`/navigate_to_pose`
 `map`. La localización es solo por odometría: el lidar pasa por encima de la valla del
 tablero, así que no hay AMCL.
 
-En el JetBot hay que colocar el robot en el centro del tablero, mirando hacia x = 0, antes de
-arrancar el driver. Argumentos propios de esta demo en el JetBot:
+En el JetBot hay que colocar el robot en el centro del tablero, mirando hacia x = 0 (hacia los
+ArUco 20 y 22), antes de lanzarlo:
+
+```bash
+cd ~/G05_Proyectos3 && git pull
+colcon build --symlink-install --packages-select g05_prii3_eurobot
+source install/setup.bash
+ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria rviz:=false
+```
+
+En cada ArUco se para 1 s y el log dice a cuántos cm ha llegado según la odometría; al final,
+el resumen con el error medio y máximo. Si Nav2 aborta un objetivo, lo reintenta una vez.
+
+**Nav2 en el JetBot** ([config/nav2_params_jetbot.yaml](src/g05_prii3_eurobot/config/nav2_params_jetbot.yaml)):
+
+- **Controlador Regulated Pure Pursuit, no DWB.** Los motores del JetBot no se mueven por
+  debajo de ~0,08 m/s (zona muerta). DWB frena al acercarse al objetivo, el robot se quedaba
+  parado a 10-25 cm y Nav2 entraba en recuperaciones (giros y marcha atrás). RPP tiene velocidad
+  mínima de aproximación (`min_approach_linear_velocity` 0,08) y gira en el sitio a velocidad
+  fija (`velocidad_giro`). Su `max_angular_accel` es alto porque RPP acelera el giro desde la
+  velocidad que mide la odometría: con poca aceleración pedía menos de la zona muerta, el robot
+  no giraba y se quedaba bloqueado.
+- **Orientación final libre:** el PBI pide llegar a cada ArUco; el giro se hace al empezar el
+  tramo siguiente.
+- **Costmaps solo con el mapa**, sin lidar: da igual que el lidar falle al arrancar y la
+  Jetson va menos cargada. Controlador a 10 Hz.
+
+Probado contra Gazebo con el mismo launch del JetBot y la zona muerta simulada
+(`eurobot_gazebo jetbot_sim_bridge`): 5/5, error real de 1,2-1,9 cm, también con una zona
+muerta de 0,08 m/s y 0,5 rad/s.
+
+```bash
+# Prueba en simulación del launch del JetBot (dominio aparte para no mezclarse con el lab)
+export ROS_DOMAIN_ID=77
+ros2 launch eurobot_gazebo eurobot_world.launch.py
+ros2 run eurobot_gazebo jetbot_sim_bridge --ros-args -p use_sim_time:=true
+ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria use_driver:=false \
+    use_sim_time:=true rviz:=false domain_id:=77
+```
+
+Argumentos de esta demo en el JetBot:
 
 - `x`, `y`, `yaw`: pose inicial del robot, si no empieza en el centro.
+- `tolerancia_nav` (0,03 m): distancia a la que da cada ArUco por alcanzado. Si se queda
+  atascado muy cerca sin acabar de llegar, subirla a 0,05.
+- `velocidad_giro` (0,5 rad/s): si al encarar un tramo no gira, subirla (0,7).
 - `use_driver:=false`: no arranca el driver del JetBot (tiene que estar ya corriendo en `/g05`).
-- `params_file:=...`: otro fichero de parámetros de Nav2 (por defecto, los de `nav2_bringup`).
+- `params_file:=...`: otro fichero de parámetros de Nav2.
 
 ### PBI 4.3 - Navegación guiada por visión
 
