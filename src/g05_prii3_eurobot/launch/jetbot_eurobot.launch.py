@@ -68,9 +68,20 @@ def generate_launch_description():
 
     # Los parámetros de serie de Nav2 usan dos topics absolutos (/odom en bt_navigator y /scan
     # en los costmaps): se pasan a relativos para que se resuelvan dentro del namespace.
+    # Además, tres ajustes para el JetBot (probado en el laboratorio el 2026-12-10):
+    #  - xy_goal_tolerance: de serie 0.25 m, daba los ArUco por alcanzados a 24 cm.
+    #  - controller_frequency: a 20 Hz el JetBot no llega ("Control loop missed its rate").
+    #  - default_server_timeout: con 20 ms, al ir cargado, el árbol de comportamiento creía que
+    #    follow_path no respondía y lanzaba la recuperación (giro de 90°).
     nav2_params = RewrittenYaml(
         source_file=LaunchConfiguration('params_file'),
-        param_rewrites={'odom_topic': 'odom', 'topic': 'scan'},
+        param_rewrites={
+            'odom_topic': 'odom',
+            'topic': 'scan',
+            'xy_goal_tolerance': LaunchConfiguration('tolerancia_nav'),
+            'controller_frequency': LaunchConfiguration('frecuencia_control'),
+            'default_server_timeout': '200',
+        },
         convert_types=True)
 
     # Lo que va dentro del namespace del robot
@@ -166,6 +177,11 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('tour', default_value='true',
                               description='Lanzar el nodo del recorrido'),
+        DeclareLaunchArgument('tolerancia_nav', default_value='0.05',
+                              description='Distancia (m) a la que Nav2 da por alcanzado cada '
+                                          'ArUco (de serie 0.25)'),
+        DeclareLaunchArgument('frecuencia_control', default_value='10.0',
+                              description='Hz del controlador de Nav2 (de serie 20)'),
         DeclareLaunchArgument('x', default_value='1.5', description='x inicial del robot (m)'),
         DeclareLaunchArgument('y', default_value='1.0', description='y inicial del robot (m)'),
         DeclareLaunchArgument('yaw', default_value='3.14159',
