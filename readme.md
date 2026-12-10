@@ -232,6 +232,11 @@ Cada demo se ejecuta desde un único launch, con el argumento `demo` para elegir
 | Simulación | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=odometria` | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=vision` |
 | JetBot real | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria` | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision` |
 
+**Dominio ROS.** En el laboratorio todas las máquinas usan `ROS_DOMAIN_ID=28`.
+`jetbot_eurobot.launch.py` y `camara.sh` ya lo fijan solos (en el launch, argumento
+`domain_id`). Para ver los topics desde otra terminal hay que exportarlo antes:
+`export ROS_DOMAIN_ID=28`.
+
 **Namespace del JetBot.** Todos los robots del laboratorio comparten `ROS_DOMAIN_ID`, así que
 `jetbot_eurobot.launch.py` lanza todo lo del robot bajo el namespace `/g05`: driver, mapa, Nav2,
 `aruco_tour` y `vision_tour`. Sus topics quedan como `/g05/cmd_vel`, `/g05/odom`, `/g05/scan` y

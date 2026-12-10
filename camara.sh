@@ -5,6 +5,8 @@
 # En otra terminal:  ~/g05_prii3_ws/camara.sh topics   ·   ~/g05_prii3_ws/camara.sh echo 53   ·   ~/g05_prii3_ws/camara.sh visor
 WS="$(cd "$(dirname "$0")" && pwd)"
 source /opt/ros/humble/setup.bash
+# Dominio ROS del laboratorio (el mismo que el JetBot y el resto de máquinas)
+export ROS_DOMAIN_ID=28
 source "$WS/install/setup.bash"
 # Pantalla: la de la sesión gráfica abierta, también si se lanza por SSH
 if [ -z "$DISPLAY" ]; then

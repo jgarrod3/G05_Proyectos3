@@ -5,6 +5,8 @@
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py use_driver:=false  # driver aparte
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py tour:=false        # sin recorrido
 
+Dominio: todo se lanza con ROS_DOMAIN_ID=28, el del laboratorio (argumento domain_id).
+
 Namespace: todos los robots del laboratorio comparten ROS_DOMAIN_ID, así que lo de nuestro
 robot (driver, Nav2, mapa, nodos del recorrido) se publica bajo /g05: /g05/cmd_vel, /g05/odom,
 /g05/scan, /g05/navigate_to_pose... Las TF también: /tf y /tf_static se remapean a /g05/tf y
@@ -29,7 +31,8 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
+from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDescription,
+                            SetEnvironmentVariable)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
@@ -127,6 +130,13 @@ def generate_launch_description():
         print(f'[{PKG}] jetbot_pro_ros2 no encontrado: se lanza sin driver')
 
     return LaunchDescription([
+        # Dominio ROS del laboratorio: todo lo que lanza este fichero va en él, aunque la
+        # terminal no tenga ROS_DOMAIN_ID. Para ver los topics desde otra terminal:
+        # export ROS_DOMAIN_ID=28
+        DeclareLaunchArgument('domain_id', default_value='28',
+                              description='ROS_DOMAIN_ID del laboratorio'),
+        SetEnvironmentVariable('ROS_DOMAIN_ID', LaunchConfiguration('domain_id')),
+
         DeclareLaunchArgument('namespace', default_value='g05',
                               description='Namespace del robot (todos comparten ROS_DOMAIN_ID)'),
         DeclareLaunchArgument('demo', default_value='odometria',
