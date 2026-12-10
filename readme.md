@@ -349,9 +349,22 @@ El nodo `vision_tour` usa solo lo que publica la cámara cenital, sin odometría
 
 Con el JetBot real hay dos máquinas:
 
-1. **Cámara cenital** (torre, o el PC con la cámara USB): `./camara.sh robot_marker_height:=<altura>`
-2. **JetBot**: `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision camara_cenital:=false`,
-   que arranca el driver y `vision_tour`, los dos en `/g05`. Nuestro JetBot lleva el ArUco 52.
+1. **Cámara cenital** (torre del laboratorio): se lanza como siempre; no se toca.
+2. **JetBot**: arranca el driver y `vision_tour`, los dos en `/g05`. Nuestro JetBot lleva el
+   ArUco 52, a **0,19 m** del suelo (medido; es el valor por defecto). Así es como se lanza:
+
+```bash
+cd ~/G05_Proyectos3 && git pull
+colcon build --symlink-install --packages-select g05_prii3_eurobot
+source install/setup.bash
+ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision camara_cenital:=false robot_marker_height:=0.19
+```
+
+Antes de lanzarlo, se pone el robot con su ArUco encima de uno del tablero (por ejemplo, el 22
+en (0,60; 0,60)). Al arrancar, la línea `ArUco del robot en (x, y) m (la cámara lo publica en
+...)` debe dar casi la posición de ese ArUco; si no, la altura no es la buena. La altura va en
+metros (`19` también vale: se entiende como centímetros). Si la torre no se lanzó con su valor
+por defecto (0,45), se añade `altura_camara:=<el de la torre>`.
 
 **Autocalibración.** El ArUco puede estar pegado girado o desplazado respecto al centro del
 robot. Antes del recorrido, `vision_tour` mide esa relación solo, con dos maniobras:

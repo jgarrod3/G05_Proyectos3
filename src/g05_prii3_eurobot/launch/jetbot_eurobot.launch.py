@@ -179,7 +179,7 @@ def generate_launch_description():
                               default_value=os.path.join(nav2, 'params', 'nav2_params.yaml'),
                               description='Parámetros de Nav2 (por defecto, los de nav2_bringup)'),
 
-        # demo:=vision. PENDIENTE de medir en el JetBot: la altura del ArUco sobre el suelo.
+        # demo:=vision. Altura del ArUco del JetBot medida en el laboratorio: 0,19 m.
         # El giro del marcador y su desplazamiento respecto al centro del robot los mide
         # vision_tour al arrancar (calibrar:=true); calibrar:=false usa los tres de abajo.
         DeclareLaunchArgument('aruco', default_value='52', description='ArUco del JetBot (51-59)'),
@@ -195,9 +195,9 @@ def generate_launch_description():
                               description='Cámara USB (/dev/videoN); -1 = la primera'),
         DeclareLaunchArgument('visor', default_value='true',
                               description='Visor de la cámara cenital (ver_camara)'),
-        DeclareLaunchArgument('robot_marker_height', default_value='0.10',
+        DeclareLaunchArgument('robot_marker_height', default_value='0.19',
                               description='Altura (m, o cm si es > 2) del ArUco del JetBot sobre el suelo. '
-                                          'MEDIRLA: de ella depende dónde para el robot'),
+                                          '(medida: 0.19). De ella depende dónde para el robot'),
         DeclareLaunchArgument('altura_camara', default_value='0.45',
                               description='robot_marker_height con el que corre la cámara de '
                                           'la torre (camara_cenital:=false); 0.45 por defecto'),
