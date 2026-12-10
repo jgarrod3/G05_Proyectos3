@@ -50,6 +50,13 @@ def generate_launch_description():
     demo = LaunchConfiguration('demo')
     namespace = LaunchConfiguration('namespace')
 
+    def metros(nombre):
+        """Altura en m y siempre con decimales: acepta 0.19, 19 (cm) o 0.2."""
+        v = LaunchConfiguration(nombre)
+        return PythonExpression(['str(float(', v, ') / (100.0 if float(', v,
+                                 ') > 2 else 1.0))'])
+    altura = metros('robot_marker_height')
+
     def when(value, extra=None):
         """Condición: demo == value (y, si se da, también extra == true)."""
         expr = ["'", demo, "' == '", value, "'"]
@@ -123,11 +130,11 @@ def generate_launch_description():
                  # Corrección de altura: la cámara cenital sitúa el ArUco del robot a
                  # camera_marker_height (la nuestra, si la arranca este launch; la de la torre,
                  # altura_camara, si no) y en realidad está a robot_marker_height
-                 'marker_height': LaunchConfiguration('robot_marker_height'),
+                 'marker_height': altura,
                  'camera_marker_height': PythonExpression([
-                     '(', LaunchConfiguration('robot_marker_height'), ") if '",
+                     '(', altura, ") if '",
                      LaunchConfiguration('camara_cenital'), "'.lower() == 'true' else (",
-                     LaunchConfiguration('altura_camara'), ')']),
+                     metros('altura_camara'), ')']),
              }],
              condition=when('vision', LaunchConfiguration('tour'))),
     ]
@@ -189,7 +196,7 @@ def generate_launch_description():
         DeclareLaunchArgument('visor', default_value='true',
                               description='Visor de la cámara cenital (ver_camara)'),
         DeclareLaunchArgument('robot_marker_height', default_value='0.10',
-                              description='Altura (m) del ArUco del JetBot sobre el suelo. '
+                              description='Altura (m, o cm si es > 2) del ArUco del JetBot sobre el suelo. '
                                           'MEDIRLA: de ella depende dónde para el robot'),
         DeclareLaunchArgument('altura_camara', default_value='0.45',
                               description='robot_marker_height con el que corre la cámara de '
@@ -229,7 +236,7 @@ def generate_launch_description():
             launch_arguments={
                 'camara': LaunchConfiguration('camara'),
                 'camera_index': LaunchConfiguration('camera_index'),
-                'robot_marker_height': LaunchConfiguration('robot_marker_height'),
+                'robot_marker_height': altura,
                 'visor': LaunchConfiguration('visor'),
             }.items(),
             condition=when('vision', LaunchConfiguration('camara_cenital'))),
