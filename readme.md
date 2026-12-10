@@ -319,6 +319,11 @@ El nodo `vision_tour` usa solo lo que publica la cámara cenital, sin odometría
   los cuatro.
 - Mueve el robot con `/cmd_vel`: gira hacia el objetivo y avanza corrigiendo el rumbo.
 - Si la cámara deja de ver el robot, lo para.
+- **Precisión en cada objetivo:** los últimos 10 cm los hace despacio y para al entrar en 2 cm
+  o al pasar por el punto más cercano. Con el robot ya quieto, promedia varias lecturas de la
+  cámara y, si el error real supera 3 cm, hace una corrección corta (hasta dos). Si se pasa,
+  retrocede en vez de dar media vuelta. El log muestra el error real de cada objetivo y el
+  error medio y máximo del recorrido. En simulación: 0,4-1,4 cm de media.
 
 Con el JetBot real hay dos máquinas:
 
@@ -353,3 +358,6 @@ Argumentos propios de esta demo en el JetBot:
   `marker_offset_y` (hacia la izquierda, en metros).
 - `min_linear`, `max_linear`: velocidades mínima y máxima de avance (por defecto, 0,08 y
   0,18 m/s). Por debajo de la mínima, las ruedas del JetBot no giran.
+- `min_angular`: velocidad mínima de giro sobre sí mismo (por defecto, 0). Subirla si el robot
+  se queda atascado intentando girar.
+- `tolerancia`: distancia a la que para en cada objetivo (por defecto, 0,02 m).

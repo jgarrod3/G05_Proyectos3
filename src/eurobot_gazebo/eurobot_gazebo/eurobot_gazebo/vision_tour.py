@@ -54,10 +54,20 @@ class VisionTour(Node):
         self.declare_parameter('cal_distance', 0.15)         # m que avanza (y luego vuelve)
         self.declare_parameter('cal_speed', 0.10)            # m/s
         self.declare_parameter('cal_angular', 0.8)           # rad/s en la vuelta
-        self.declare_parameter('goal_tolerance', 0.04)       # m
+        # Precisión en cada objetivo: se para al entrar en goal_tolerance (o al pasar por el
+        # punto más cercano), espera settle_time quieto, promedia settle_samples lecturas y, si
+        # el error real supera final_tolerance, corrige (hasta max_corrections veces).
+        self.declare_parameter('goal_tolerance', 0.02)       # m
+        self.declare_parameter('final_tolerance', 0.03)      # m, medido con el robot quieto
+        self.declare_parameter('approach_distance', 0.10)    # m: últimos cm a min_linear
+        self.declare_parameter('settle_time', 0.6)           # s
+        self.declare_parameter('settle_samples', 5)
+        self.declare_parameter('max_corrections', 2)
         self.declare_parameter('max_linear', 0.18)           # m/s
         self.declare_parameter('min_linear', 0.03)           # m/s (zona muerta motores)
         self.declare_parameter('max_angular', 1.0)           # rad/s
+        self.declare_parameter('min_angular', 0.0)           # rad/s al girar sobre sí mismo
+        #                                                      (zona muerta motores)
         self.declare_parameter('k_linear', 0.8)
         self.declare_parameter('k_angular', 2.0)
         self.declare_parameter('turn_in_place', 0.35)        # rad: más error -> solo gira
@@ -75,8 +85,13 @@ class VisionTour(Node):
         self.cal_v = float(p('cal_speed'))
         self.cal_w = float(p('cal_angular'))
         self.tol = float(p('goal_tolerance'))
+        self.tol_final = float(p('final_tolerance'))
+        self.approach = float(p('approach_distance'))
+        self.settle_time = float(p('settle_time'))
+        self.settle_n = int(p('settle_samples'))
+        self.max_corr = int(p('max_corrections'))
         self.v_max, self.v_min = float(p('max_linear')), float(p('min_linear'))
-        self.w_max = float(p('max_angular'))
+        self.w_max, self.w_min = float(p('max_angular')), float(p('min_angular'))
         self.kv, self.kw = float(p('k_linear')), float(p('k_angular'))
         self.turn_th = float(p('turn_in_place'))
         self.pose_timeout = float(p('pose_timeout'))
@@ -94,11 +109,14 @@ class VisionTour(Node):
 
         self.goals = [('ArUco %d' % i, i) for i in self.tour] + [('centro', 'center')]
         self.k = 0
-        # wait | cal_fwd | cal_back | cal_rot | cal_settle | go | pause | done
+        # wait | cal_fwd | cal_back | cal_rot | cal_settle | go | settle | pause | done
         self.state = 'wait'
         self.t_state = self.now()
         self.cal = {}              # datos de la autocalibración
-        self.results = []
+        self.best = math.inf       # distancia mínima al objetivo en este intento
+        self.corr = 0              # correcciones hechas en este objetivo
+        self.samples = []          # poses con el robot quieto (estado settle)
+        self.results = []          # (nombre, ok, error en m)
         self.create_timer(0.05, self.step)
         self.get_logger().info(f'Robot: ArUco {self.robot_id}. Recorrido: {self.tour} + centro'
                                + ('. Autocalibración al arrancar' if self.auto_cal else ''))
@@ -115,6 +133,8 @@ class VisionTour(Node):
             self.raw = (d['x'], d['y'], d['yaw'], self.now())
             if self.state == 'cal_rot':
                 self.cal['rot'].append(self.raw[:3])
+            elif self.state == 'settle' and self.now() - self.t_state >= self.settle_time:
+                self.samples.append(self.robot_pose()[:2])
 
     def robot_pose(self):
         """(x, y, yaw) del centro de giro del robot a partir de su ArUco."""
@@ -262,6 +282,9 @@ class VisionTour(Node):
         if self.state.startswith('cal_'):
             self.cal_step(now)
             return
+        if self.state == 'settle':
+            self.settle_step(now)
+            return
         if self.state == 'pause':
             if now - self.t_state >= self.pause:
                 self.k += 1
@@ -282,38 +305,83 @@ class VisionTour(Node):
         x, y, yaw = self.robot_pose()
         dx, dy = tgt[0] - x, tgt[1] - y
         dist = math.hypot(dx, dy)
-        if dist < self.tol:
+        # Parar al entrar en la tolerancia, o al empezar a alejarse en la aproximación final
+        # (ha pasado por el punto más cercano: seguir solo lo empeora)
+        if dist < self.tol or (dist < self.approach and dist > self.best + 0.01):
             self.stop()
-            self.get_logger().info(f'{name}: ALCANZADO (error {dist * 100:.1f} cm)')
-            self.results.append((name, True))
-            self.state, self.t_state = 'pause', now
+            self.samples = []
+            self.state, self.t_state = 'settle', now
             return
+        self.best = min(self.best, dist)
 
         err = wrap(math.atan2(dy, dx) - yaw)
+        # Si se ha pasado y el objetivo queda detrás y cerca, retrocede en vez de dar la vuelta
+        reverse = dist < self.approach and abs(err) > math.pi / 2
+        if reverse:
+            err = wrap(err - math.pi)
         cmd = Twist()
-        cmd.angular.z = clamp(self.kw * err, self.w_max)
-        if abs(err) < self.turn_th:
-            # Avanza más despacio cuanto más desalineado va
-            v = self.kv * dist * math.cos(err)
-            cmd.linear.x = max(self.v_min, min(self.v_max, v))
+        w = clamp(self.kw * err, self.w_max)
+        if abs(err) >= self.turn_th:
+            # Solo gira, con al menos min_angular para que las ruedas se muevan
+            if abs(w) < self.w_min:
+                w = math.copysign(self.w_min, err)
+        else:
+            # Avanza más despacio cuanto más desalineado va; los últimos cm, a min_linear
+            v = self.v_min if dist < self.approach else self.kv * dist * math.cos(err)
+            v = max(self.v_min, min(self.v_max, v))
+            cmd.linear.x = -v if reverse else v
+        cmd.angular.z = w
         self.cmd_pub.publish(cmd)
         self.get_logger().info(f'  {name}: a {dist:.2f} m, error de rumbo '
                                f'{math.degrees(err):.0f} grados', throttle_duration_sec=2.0)
+
+    def settle_step(self, now):
+        """Robot parado: error real = media de varias lecturas; corregir si hace falta."""
+        self.stop()
+        name, key = self.goals[self.k]
+        if len(self.samples) < self.settle_n:
+            if now - self.t_state < self.settle_time + 3.0:
+                return
+            if not self.samples:   # no se ve el robot: se da por bueno lo último
+                self.samples = [self.robot_pose()[:2]] if self.raw else [(math.inf, math.inf)]
+        tgt = self.target(key)
+        x = sum(p[0] for p in self.samples) / len(self.samples)
+        y = sum(p[1] for p in self.samples) / len(self.samples)
+        err = math.hypot(tgt[0] - x, tgt[1] - y)
+        if err <= self.tol_final or self.corr >= self.max_corr:
+            ok = err <= self.tol_final
+            self.get_logger().info(
+                f'{name}: ALCANZADO, error {err * 100:.1f} cm'
+                + ('' if not self.corr else f' tras {self.corr} corrección(es)')
+                + ('' if ok else f' (más de {self.tol_final * 100:.0f} cm)'))
+            self.results.append((name, ok, err))
+            self.state, self.t_state = 'pause', now
+            return
+        self.corr += 1
+        self.get_logger().info(f'{name}: parado a {err * 100:.1f} cm, corrigiendo '
+                               f'({self.corr}/{self.max_corr})')
+        self.best = math.inf
+        self.state, self.t_state = 'go', now
 
     def start_goal(self):
         name, key = self.goals[self.k]
         tgt = self.target(key)
         self.get_logger().info(f'-> {name}: ({tgt[0]:.2f}, {tgt[1]:.2f})')
+        self.best, self.corr = math.inf, 0
         self.state, self.t_state = 'go', self.now()
 
     def finish(self):
         self.stop()
         self.state = 'done'
         self.get_logger().info('===== Resumen =====')
-        for name, ok in self.results:
-            self.get_logger().info(f'  {name:9s}: {"ALCANZADO" if ok else "FALLADO"}')
-        self.get_logger().info(f'{sum(ok for _, ok in self.results)}/{len(self.goals)} '
-                               'objetivos alcanzados')
+        for name, ok, err in self.results:
+            self.get_logger().info(f'  {name:9s}: {"ALCANZADO" if ok else "IMPRECISO"} '
+                                   f'(error {err * 100:.1f} cm)')
+        errs = [e for _, _, e in self.results]
+        self.get_logger().info(f'{sum(ok for ok in (r[1] for r in self.results))}/'
+                               f'{len(self.goals)} objetivos alcanzados; error medio '
+                               f'{sum(errs) / len(errs) * 100:.1f} cm, máximo '
+                               f'{max(errs) * 100:.1f} cm')
 
     def stop(self):
         self.cmd_pub.publish(Twist())

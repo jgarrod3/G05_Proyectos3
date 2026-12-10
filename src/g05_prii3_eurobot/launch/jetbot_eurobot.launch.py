@@ -116,6 +116,10 @@ def generate_launch_description():
                  'marker_offset_y': LaunchConfiguration('marker_offset_y'),
                  'min_linear': LaunchConfiguration('min_linear'),
                  'max_linear': LaunchConfiguration('max_linear'),
+                 'min_angular': LaunchConfiguration('min_angular'),
+                 'goal_tolerance': LaunchConfiguration('tolerancia'),
+                 'final_tolerance': PythonExpression([LaunchConfiguration('tolerancia'),
+                                                      ' + 0.01']),
              }],
              condition=when('vision', LaunchConfiguration('tour'))),
     ]
@@ -191,6 +195,12 @@ def generate_launch_description():
                                           'las ruedas del JetBot no giran'),
         DeclareLaunchArgument('max_linear', default_value='0.18',
                               description='Velocidad máxima de avance (m/s)'),
+        DeclareLaunchArgument('min_angular', default_value='0.0',
+                              description='Velocidad mínima de giro sobre sí mismo (rad/s): '
+                                          'subirla si el robot se queda atascado girando'),
+        DeclareLaunchArgument('tolerancia', default_value='0.02',
+                              description='Distancia (m) a la que para en cada objetivo; el '
+                                          'error final se acepta hasta tolerancia + 1 cm'),
 
         GroupAction(robot),
 
