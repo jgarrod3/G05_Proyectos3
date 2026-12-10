@@ -5,11 +5,20 @@
 #   /overhead_camera/aruco_20..23      posición de cada objetivo
 # El centro del tablero es el punto medio de los cuatro ArUco fijos. No se usan ni la
 # odometría ni el mapa: el control (girar hacia el objetivo y avanzar corrigiendo el rumbo)
-# se cierra con la pose que da la cámara, y se publica directamente en /cmd_vel.
+# se cierra con la pose que da la cámara, y se publica directamente en cmd_vel.
 # Versión del JetBot real (la de simulación está en eurobot_gazebo).
+#
+# El ArUco puede estar pegado girado y desplazado respecto al robot. Esa relación se da con
+# robot_yaw_offset y marker_offset(_y), o se mide sola al arrancar (auto_calibrate:=true):
+#   1. Avanza cal_distance en línea recta y vuelve. El ArUco se desplaza hacia el frente del
+#      robot: esa dirección menos el yaw del ArUco es robot_yaw_offset.
+#   2. Gira una vuelta sobre sí mismo. El ArUco describe un círculo alrededor del centro de
+#      giro del robot; ajustándolo por mínimos cuadrados sale su desplazamiento (adelante y
+#      a un lado) respecto a ese centro.
 import json
 import math
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
@@ -36,8 +45,15 @@ class VisionTour(Node):
         # pegado el marcador). En el TurtleBot3 simulado el eje x del ArUco apunta hacia
         # atrás: pi.
         self.declare_parameter('robot_yaw_offset', math.pi)
-        # Distancia (m) del ArUco al centro de giro, positiva si está por delante.
+        # Posición (m) del ArUco respecto al centro de giro del robot, en ejes del robot:
+        # marker_offset hacia delante (+) / atrás (-), marker_offset_y hacia la izquierda (+).
         self.declare_parameter('marker_offset', -0.05)
+        self.declare_parameter('marker_offset_y', 0.0)
+        # Autocalibración al arrancar (ver arriba); sustituye a los tres parámetros anteriores
+        self.declare_parameter('auto_calibrate', False)
+        self.declare_parameter('cal_distance', 0.15)         # m que avanza (y luego vuelve)
+        self.declare_parameter('cal_speed', 0.10)            # m/s
+        self.declare_parameter('cal_angular', 0.8)           # rad/s en la vuelta
         self.declare_parameter('goal_tolerance', 0.04)       # m
         self.declare_parameter('max_linear', 0.18)           # m/s
         self.declare_parameter('min_linear', 0.03)           # m/s (zona muerta motores)
@@ -47,13 +63,17 @@ class VisionTour(Node):
         self.declare_parameter('turn_in_place', 0.35)        # rad: más error -> solo gira
         self.declare_parameter('pose_timeout', 0.5)          # s sin ver el robot -> parar
         self.declare_parameter('pause', 1.0)                 # s parado en cada ArUco
-        self.declare_parameter('cmd_vel_topic', '/cmd_vel')
+        self.declare_parameter('cmd_vel_topic', 'cmd_vel')   # relativo: /<namespace>/cmd_vel
 
         p = lambda n: self.get_parameter(n).value  # noqa: E731
         self.robot_id = int(p('robot_id'))
         self.tour = [int(i) for i in p('tour')]
         self.yaw_offset = float(p('robot_yaw_offset'))
-        self.marker_offset = float(p('marker_offset'))
+        self.off = (float(p('marker_offset')), float(p('marker_offset_y')))
+        self.auto_cal = bool(p('auto_calibrate'))
+        self.cal_dist = float(p('cal_distance'))
+        self.cal_v = float(p('cal_speed'))
+        self.cal_w = float(p('cal_angular'))
         self.tol = float(p('goal_tolerance'))
         self.v_max, self.v_min = float(p('max_linear')), float(p('min_linear'))
         self.w_max = float(p('max_angular'))
@@ -62,7 +82,7 @@ class VisionTour(Node):
         self.pose_timeout = float(p('pose_timeout'))
         self.pause = float(p('pause'))
 
-        self.robot = None          # (x, y, yaw, instante)
+        self.raw = None            # ArUco del robot: (x, y, yaw, instante)
         self.markers = {}          # id -> (x, y): última posición vista (el robot puede
         #                            taparlo al pasar por encima)
         for i in set(BOARD_IDS + self.tour):
@@ -74,11 +94,14 @@ class VisionTour(Node):
 
         self.goals = [('ArUco %d' % i, i) for i in self.tour] + [('centro', 'center')]
         self.k = 0
-        self.state = 'wait'        # wait | go | pause | done
+        # wait | cal_fwd | cal_back | cal_rot | cal_settle | go | pause | done
+        self.state = 'wait'
         self.t_state = self.now()
+        self.cal = {}              # datos de la autocalibración
         self.results = []
         self.create_timer(0.05, self.step)
-        self.get_logger().info(f'Robot: ArUco {self.robot_id}. Recorrido: {self.tour} + centro')
+        self.get_logger().info(f'Robot: ArUco {self.robot_id}. Recorrido: {self.tour} + centro'
+                               + ('. Autocalibración al arrancar' if self.auto_cal else ''))
 
     # -------------------------------------------------------------------- entradas
     def marker_cb(self, i, msg):
@@ -88,12 +111,18 @@ class VisionTour(Node):
 
     def robot_cb(self, msg):
         d = json.loads(msg.data)
-        if 'x' not in d:
-            return
-        yaw = wrap(d['yaw'] + self.yaw_offset)
-        x = d['x'] - self.marker_offset * math.cos(yaw)
-        y = d['y'] - self.marker_offset * math.sin(yaw)
-        self.robot = (x, y, yaw, self.now())
+        if 'x' in d:
+            self.raw = (d['x'], d['y'], d['yaw'], self.now())
+            if self.state == 'cal_rot':
+                self.cal['rot'].append(self.raw[:3])
+
+    def robot_pose(self):
+        """(x, y, yaw) del centro de giro del robot a partir de su ArUco."""
+        mx, my, myaw, _ = self.raw
+        h = wrap(myaw + self.yaw_offset)
+        c, s = math.cos(h), math.sin(h)
+        dx, dy = self.off
+        return mx - (c * dx - s * dy), my - (s * dx + c * dy), h
 
     def target(self, key):
         if key == 'center':
@@ -103,20 +132,131 @@ class VisionTour(Node):
                     sum(self.markers[i][1] for i in BOARD_IDS) / 4.0)
         return self.markers.get(key)
 
+    # ------------------------------------------------------------ autocalibración
+    def cal_step(self, now):
+        """Maniobras de la autocalibración. Devuelve True mientras no haya terminado."""
+        t = now - self.t_state
+        cmd = Twist()
+        st = self.state
+        if st == 'cal_fwd':
+            if t < self.cal_dist / self.cal_v:
+                cmd.linear.x = self.cal_v
+            else:
+                self.set_state('cal_settle', then='after_fwd')
+        elif st == 'cal_back':
+            if t < self.cal_dist / self.cal_v:
+                cmd.linear.x = -self.cal_v
+            else:
+                self.set_state('cal_settle', then='rot')
+        elif st == 'cal_rot':
+            if t < 2.0 * math.pi / self.cal_w * 1.05:
+                cmd.angular.z = self.cal_w
+            else:
+                self.set_state('cal_settle', then='after_rot')
+        elif st == 'cal_settle':
+            # Parado un momento para que la cámara dé una lectura con el robot quieto
+            if t >= 0.8 and self.raw is not None and self.raw[3] > self.t_state + 0.3:
+                nxt = self.cal['then']
+                if nxt == 'after_fwd':
+                    if not self.cal_heading():
+                        return self.cal_done(ok=False)
+                    self.set_state('cal_back')
+                elif nxt == 'rot':
+                    self.cal['rot'] = []
+                    self.set_state('cal_rot')
+                else:
+                    return self.cal_done(ok=self.cal_center())
+        self.cmd_pub.publish(cmd)
+        return True
+
+    def cal_heading(self):
+        x0, y0, a0 = self.cal['start']
+        x1, y1, a1, _ = self.raw
+        d = math.hypot(x1 - x0, y1 - y0)
+        if d < 0.4 * self.cal_dist:
+            self.get_logger().error(f'Autocalibración: el ArUco solo se ha movido {d * 100:.1f} cm '
+                                    'al avanzar (¿el robot no se mueve? ¿cmd_vel equivocado?)')
+            return False
+        chord = math.atan2(y1 - y0, x1 - x0)
+        # Si el robot se ha torcido un poco, la cuerda va a mitad de giro: media de yaws
+        mean_yaw = math.atan2(math.sin(a0) + math.sin(a1), math.cos(a0) + math.cos(a1))
+        self.yaw_offset = wrap(chord - mean_yaw)
+        self.get_logger().info(f'Autocalibración: avanzó {d * 100:.1f} cm; el frente del robot '
+                               f'está a {math.degrees(self.yaw_offset):.0f} grados del eje x '
+                               'del ArUco')
+        return True
+
+    def cal_center(self):
+        """Ajuste del círculo de la vuelta: m_i = c + R(h_i) (dx, dy), con c, dx, dy fijos."""
+        s = self.cal.get('rot', [])
+        if len(s) < 10:
+            self.get_logger().error(f'Autocalibración: solo {len(s)} lecturas en la vuelta')
+            return False
+        h = np.unwrap([a for _, _, a in s])
+        if h.max() - h.min() < math.pi:
+            self.get_logger().error('Autocalibración: el robot no ha girado lo suficiente '
+                                    f'({math.degrees(h.max() - h.min()):.0f} grados)')
+            return False
+        A, b = [], []
+        for (mx, my, a) in s:
+            c, sn = math.cos(a + self.yaw_offset), math.sin(a + self.yaw_offset)
+            A += [[1, 0, c, -sn], [0, 1, sn, c]]
+            b += [mx, my]
+        sol, res, _, _ = np.linalg.lstsq(np.array(A), np.array(b), rcond=None)
+        dx, dy = float(sol[2]), float(sol[3])
+        rms = math.sqrt(float(res[0]) / len(b)) if len(res) else 0.0
+        if math.hypot(dx, dy) > 0.25:
+            self.get_logger().error(f'Autocalibración: desplazamiento del ArUco absurdo '
+                                    f'({dx:.2f}, {dy:.2f}) m')
+            return False
+        self.off = (dx, dy)
+        self.get_logger().info(f'Autocalibración: ArUco a {dx * 100:+.1f} cm hacia delante y '
+                               f'{dy * 100:+.1f} cm a la izquierda del centro de giro '
+                               f'(ajuste {rms * 100:.1f} cm, {len(s)} lecturas)')
+        return True
+
+    def cal_done(self, ok):
+        self.stop()
+        dx, dy = self.off
+        if ok:
+            self.get_logger().info(
+                'Autocalibración terminada. Para no repetirla: auto_calibrate:=false '
+                f'robot_yaw_offset:={self.yaw_offset:.3f} marker_offset:={dx:.3f} '
+                f'marker_offset_y:={dy:.3f}')
+        else:
+            self.get_logger().warn(
+                f'Autocalibración incompleta: se usa robot_yaw_offset={self.yaw_offset:.3f}, '
+                f'marker_offset=({dx:.3f}, {dy:.3f})')
+        self.start_goal()
+        return False
+
+    def set_state(self, state, then=None):
+        self.state, self.t_state = state, self.now()
+        if then is not None:
+            self.cal['then'] = then
+
     # --------------------------------------------------------------------- control
     def step(self):
         now = self.now()
-        robot_ok = self.robot is not None and now - self.robot[3] < self.pose_timeout
+        robot_ok = self.raw is not None and now - self.raw[3] < self.pose_timeout
 
         if self.state == 'done':
             return
         if self.state == 'wait':
             if robot_ok and all(i in self.markers for i in BOARD_IDS):
                 self.get_logger().info('Robot y ArUco del tablero localizados. Arrancando.')
-                self.start_goal()
+                if self.auto_cal:
+                    self.cal = {'start': self.raw[:3]}
+                    self.get_logger().info('Autocalibración: avanza, vuelve y da una vuelta')
+                    self.set_state('cal_fwd')
+                else:
+                    self.start_goal()
             else:
                 self.get_logger().info('Esperando a la cámara cenital (robot y ArUco '
                                        '20-23)...', throttle_duration_sec=3.0)
+            return
+        if self.state.startswith('cal_'):
+            self.cal_step(now)
             return
         if self.state == 'pause':
             if now - self.t_state >= self.pause:
@@ -135,7 +275,7 @@ class VisionTour(Node):
             return
         name, key = self.goals[self.k]
         tgt = self.target(key)
-        x, y, yaw, _ = self.robot
+        x, y, yaw = self.robot_pose()
         dx, dy = tgt[0] - x, tgt[1] - y
         dist = math.hypot(dx, dy)
         if dist < self.tol:

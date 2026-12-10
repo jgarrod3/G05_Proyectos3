@@ -232,10 +232,22 @@ Cada demo se ejecuta desde un único launch, con el argumento `demo` para elegir
 | Simulación | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=odometria` | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=vision` |
 | JetBot real | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria` | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision` |
 
+**Namespace del JetBot.** Todos los robots del laboratorio comparten `ROS_DOMAIN_ID`, así que
+`jetbot_eurobot.launch.py` lanza todo lo del robot bajo el namespace `/g05`: driver, mapa, Nav2,
+`aruco_tour` y `vision_tour`. Sus topics quedan como `/g05/cmd_vel`, `/g05/odom`, `/g05/scan` y
+`/g05/navigate_to_pose`, y la TF va a `/g05/tf` y `/g05/tf_static`, para no mezclarse con la de
+los otros robots. La cámara cenital no lleva namespace: publica en `/overhead_camera/aruco_<ID>`.
+Para mover el robot a mano, por ejemplo:
+
+```bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/g05/cmd_vel
+```
+
 Otros argumentos de los dos launch:
 
 - `tour:=false` no lanza el nodo del recorrido.
 - `aruco:=51..59` indica el ArUco que lleva el robot (por defecto, 51).
+- `namespace:=...` cambia el namespace del JetBot (por defecto, `g05`; solo en el JetBot).
 - `rviz:=false` no abre RViz (solo en `odometria`).
 - En simulación, `world:=false` usa un Gazebo ya abierto.
 
@@ -290,7 +302,7 @@ En el JetBot hay que colocar el robot en el centro del tablero, mirando hacia x 
 arrancar el driver. Argumentos propios de esta demo en el JetBot:
 
 - `x`, `y`, `yaw`: pose inicial del robot, si no empieza en el centro.
-- `use_driver:=false`: no arranca el driver del JetBot.
+- `use_driver:=false`: no arranca el driver del JetBot (tiene que estar ya corriendo en `/g05`).
 - `params_file:=...`: otro fichero de parámetros de Nav2 (por defecto, los de `nav2_bringup`).
 
 ### PBI 4.3 - Navegación guiada por visión
@@ -303,16 +315,36 @@ El nodo `vision_tour` usa solo lo que publica la cámara cenital, sin odometría
 - Mueve el robot con `/cmd_vel`: gira hacia el objetivo y avanza corrigiendo el rumbo.
 - Si la cámara deja de ver el robot, lo para.
 
-Con el JetBot real, el launch se ejecuta en el ordenador que tiene la cámara cenital, con
-`use_driver:=false`, y el driver corre en el JetBot. Argumentos propios de esta demo en el
-JetBot:
+Con el JetBot real hay dos máquinas:
+
+1. **Cámara cenital** (torre, o el PC con la cámara USB): `./camara.sh robot_marker_height:=<altura>`
+2. **JetBot**: `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision camara_cenital:=false`,
+   que arranca el driver y `vision_tour`, los dos en `/g05`. Nuestro JetBot lleva el ArUco 52.
+
+**Autocalibración.** El ArUco puede estar pegado girado o desplazado respecto al centro del
+robot. Antes del recorrido, `vision_tour` mide esa relación solo, con dos maniobras:
+
+1. **Avance:** avanza unos 15 cm y vuelve. La dirección en la que se mueve el ArUco es el frente
+   del robot, y su diferencia con el `yaw` del marcador da el giro.
+2. **Vuelta:** gira una vuelta sobre sí mismo. El ArUco describe un círculo alrededor del centro
+   de giro del robot; ajustándolo por mínimos cuadrados sale su desplazamiento.
+
+Al terminar, el log muestra los valores medidos y cómo pasarlos para no repetir la
+calibración. Hace falta unos 40 cm libres alrededor del centro del tablero. En simulación,
+partiendo de valores falsos, encuentra los reales: 180° y −5 cm.
+
+Argumentos propios de esta demo en el JetBot:
 
 - `camara_cenital:=false`: no arranca la cámara cenital, porque ya está publicando en otro
   ordenador (por ejemplo, con `camara.sh` en la torre).
 - `camara`: `auto` (por defecto), `usb` o `torre`.
 - `camera_index`: cámara USB (`/dev/videoN`; por defecto, la primera que haya).
 - `visor:=false`: sin la ventana del visor.
-- `robot_marker_height`: altura del ArUco del JetBot sobre el suelo, en metros.
-- `robot_yaw_offset`: giro del ArUco respecto al frente del robot, en radianes.
-- `marker_offset`: distancia del ArUco al centro del robot, en metros (positiva si va por
-  delante).
+- `aruco`: ArUco del JetBot (por defecto, 52).
+- `robot_marker_height`: altura del ArUco del JetBot sobre el suelo, en metros. Es lo único que
+  hay que medir a mano.
+- `calibrar:=false`: no hace la autocalibración y usa `robot_yaw_offset` (giro del ArUco
+  respecto al frente del robot, en radianes), `marker_offset` (hacia delante, en metros) y
+  `marker_offset_y` (hacia la izquierda, en metros).
+- `min_linear`, `max_linear`: velocidades mínima y máxima de avance (por defecto, 0,08 y
+  0,18 m/s). Por debajo de la mínima, las ruedas del JetBot no giran.
