@@ -102,6 +102,12 @@ class OverheadCamera(Node):
         p('marker_timeout', 1.0)              # s sin verlo: su topic desaparece
         p('min_detections', 3)                # imágenes seguidas antes de crear su topic (falsos positivos de 1 imagen)
         p('topic_prefix', '/overhead_camera/aruco_')
+        # Tablero fijo / robot lo más rápido posible
+        p('fix_camera_pose', True)            # la cámara está quieta: pose fija tras pose_frames imágenes
+        p('pose_frames', 30)                  # imágenes cuyas esquinas del tablero se juntan para fijarla
+        p('roi_tracking', True)               # buscar los robots solo alrededor de donde estaban
+        p('full_period', 0.25)                # s entre búsquedas en la imagen entera (tablero, robots nuevos)
+        p('roi_margin', 2.5)                  # media ventana = roi_margin × lado del marcador en px
         # Depuración
         p('debug_image', True)                # /overhead_camera/image_debug (solo si alguien se suscribe)
         p('debug_hz', 5.0)
@@ -137,6 +143,14 @@ class OverheadCamera(Node):
         self.bridge = None
         self.n_img = 0
         self.n_pose = 0
+        # Pose de la cámara fija (tablero quieto) y seguimiento de los robots por ventanas
+        self.pose_fija = False
+        self.pose_acum = []      # [(obj, img)] de los ArUco del tablero mientras se fija la pose
+        self.rvec = None
+        self.track = {}          # id de robot → (u, v, lado en px, time.monotonic())
+        self.t_full = 0.0        # última búsqueda en la imagen entera
+        self.tablero_cache = ([], [], [])   # esquinas, ids y medidas del tablero (última imagen entera)
+        self.n_roi = 0
 
         self.create_timer(0.1, self.limpiar)
         self.create_timer(5.0, self.informe)
@@ -274,12 +288,29 @@ class OverheadCamera(Node):
 
     # ───────── Pose de la cámara y marcadores ─────────
     def pose_camara(self, esquinas, ids):
-        """solvePnP con los ArUco del tablero vistos. Actualiza R, t, C si sale bien."""
+        """solvePnP con los ArUco del tablero vistos. Actualiza R, t, C si sale bien.
+
+        Con fix_camera_pose, las esquinas de pose_frames imágenes se juntan en un solo solvePnP
+        (menos ruido) y la pose queda fija: el tablero ya no se vuelve a calcular. Solo se
+        comprueba que sigue cuadrando; si no (han movido la cámara), se vuelve a calcular."""
         vistos = [(self.tablero[i], c) for c, i in zip(esquinas, ids) if i in self.tablero]
         if len(vistos) < self.g('min_board_markers'):
             return False
         obj = np.vstack([o for o, _ in vistos])
         img = np.vstack([c for _, c in vistos])
+        if self.pose_fija:
+            proy, _ = cv2.projectPoints(obj, self.rvec, self.t, self.K, self.D)
+            err = float(np.sqrt(np.mean(np.sum((proy.reshape(-1, 2) - img) ** 2, axis=1))))
+            if err > self.g('max_reprojection_px'):
+                self.get_logger().warn(f'El tablero ya no cuadra con la pose fija ({err:.1f} px): '
+                                       '¿se ha movido la cámara? Se vuelve a calcular')
+                self.pose_fija, self.pose_acum = False, []
+            else:
+                return True
+        if self.g('fix_camera_pose') and self.R is not None:
+            self.pose_acum.append((obj, img))
+            if len(self.pose_acum) >= self.g('pose_frames'):
+                return self.fijar_pose()
         ok, rvec, tvec = cv2.solvePnP(obj, img, self.K, self.D, flags=cv2.SOLVEPNP_IPPE)
         if not ok:
             return False
@@ -293,8 +324,49 @@ class OverheadCamera(Node):
         if err > self.g('max_reprojection_px') or C[2] <= 0:   # mala, o la cámara "debajo" del tablero
             return False
         self.R, self.t, self.C, self.err_px = R, t, C, err
+        self.rvec = rvec.reshape(3)
         self.n_pose += 1
         return True
+
+    def fijar_pose(self):
+        """Un solvePnP con las esquinas del tablero de las últimas pose_frames imágenes."""
+        obj = np.vstack([o for o, _ in self.pose_acum])
+        img = np.vstack([c for _, c in self.pose_acum])
+        self.pose_acum = []
+        ok, rvec, tvec = cv2.solvePnP(obj, img, self.K, self.D, self.rvec.reshape(3, 1).copy(),
+                                      self.t.reshape(3, 1).copy(), True, cv2.SOLVEPNP_ITERATIVE)
+        if not ok:
+            return False
+        proy, _ = cv2.projectPoints(obj, rvec, tvec, self.K, self.D)
+        err = float(np.sqrt(np.mean(np.sum((proy.reshape(-1, 2) - img) ** 2, axis=1))))
+        R, _ = cv2.Rodrigues(rvec)
+        self.R, self.t, self.rvec, self.err_px = R, tvec.reshape(3), rvec.reshape(3), err
+        self.C = -R.T @ self.t
+        self.pose_fija = True
+        self.get_logger().info(f'Pose de la cámara fijada con {self.g("pose_frames")} imágenes: '
+                               f'({self.C[0]:.3f}, {self.C[1]:.3f}, {self.C[2]:.3f}) m, '
+                               f'reproyección {err:.2f} px. El tablero ya no se recalcula')
+        return True
+
+    def detectar_robots_roi(self, gris):
+        """Busca cada robot seguido solo en una ventana alrededor de su última posición."""
+        h, w = gris.shape[:2]
+        ahora, lim = time.monotonic(), self.g('marker_timeout')
+        esquinas, ids = [], []
+        for i, (u, v, lado, t) in list(self.track.items()):
+            if ahora - t > lim:
+                del self.track[i]
+                continue
+            m = max(60, int(self.g('roi_margin') * lado))
+            x0, y0 = max(0, int(u) - m), max(0, int(v) - m)
+            x1, y1 = min(w, int(u) + m), min(h, int(v) + m)
+            if x1 - x0 < 20 or y1 - y0 < 20:
+                continue
+            for c, j in zip(*self.detectar(gris[y0:y1, x0:x1])):
+                if j == i and j not in ids:
+                    esquinas.append(c + np.array([x0, y0], float))
+                    ids.append(j)
+        return esquinas, ids
 
     def a_tablero(self, px, z):
         """Píxeles (N×2) → puntos (N×2) del plano z del tablero: rayo de la cámara cortado con el plano."""
@@ -315,12 +387,26 @@ class OverheadCamera(Node):
     def procesar(self, img):
         self.n_img += 1
         gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-        esquinas, ids = self.detectar(gris)
+        ahora = time.monotonic()
+        # Imagen entera solo cada full_period (tablero, robots nuevos) o si se pierde un robot;
+        # el resto de imágenes, solo las ventanas de los robots: más rápido, menos retraso.
+        entera = (not self.g('roi_tracking') or not self.pose_fija or not self.track
+                  or ahora - self.t_full >= self.g('full_period'))
+        if not entera:
+            esquinas, ids = self.detectar_robots_roi(gris)
+            if len(ids) < len(self.track):   # alguno no está en su ventana: imagen entera
+                entera = True
+        if entera:
+            esquinas, ids = self.detectar(gris)
+            self.t_full = ahora
+        else:
+            self.n_roi += 1
         h, w = gris.shape[:2]
         if self.K is None and not self.preparar_intrinseca(w, h, esquinas, ids):
             self.depurar(img, esquinas, ids, [])
             return
-        self.pose_camara(esquinas, ids)
+        if entera:
+            self.pose_camara(esquinas, ids)
         medidas = []
         if self.R is None:
             self.get_logger().warn(f'Sin pose de la cámara: hacen falta {self.g("min_board_markers")} ArUco del tablero '
@@ -344,9 +430,23 @@ class OverheadCamera(Node):
                         self.get_logger().info(f'ArUco {i} detectado: {self.g("topic_prefix")}{i}')
                     self.visto[i] = ahora
                     self.pubs[i].publish(String(data=json.dumps(m)))
-            with self.cerrojo:   # la racha de un ID sin topic se corta si no sale en esta imagen
-                for i in [i for i in self.rachas if i not in vistos]:
-                    del self.rachas[i]
+            for c, i in zip(esquinas, ids):   # ventana de búsqueda de cada robot
+                if i in self.robots:
+                    lado = float(np.mean(np.linalg.norm(c - np.roll(c, 1, axis=0), axis=1)))
+                    u, v = c.mean(0)
+                    self.track[i] = (u, v, lado, ahora)
+            if entera:
+                with self.cerrojo:   # la racha de un ID sin topic se corta si no sale en esta imagen
+                    for i in [i for i in self.rachas if i not in vistos]:
+                        del self.rachas[i]
+        if entera:
+            tab = [(c, i, m) for c, i in zip(esquinas, ids) if i not in self.robots
+                   for m in [next((m for m in medidas if m['id'] == i), None)]]
+            self.tablero_cache = ([c for c, _, _ in tab], [i for _, i, _ in tab],
+                                  [m for _, _, m in tab if m is not None])
+        else:   # el visor sigue mostrando el tablero de la última imagen entera
+            ce, ci, cm = self.tablero_cache
+            esquinas, ids, medidas = esquinas + ce, ids + ci, medidas + cm
         self.depurar(img, esquinas, ids, medidas)
         self.publicar_vista(img, esquinas, ids, medidas)
 
@@ -452,9 +552,10 @@ class OverheadCamera(Node):
             activos = sorted(self.pubs)
         cam = ('sin pose' if self.C is None else
                f'cámara en ({self.C[0]:.2f}, {self.C[1]:.2f}, {self.C[2]:.2f}) m, reproyección {self.err_px:.2f} px')
-        self.get_logger().info(f'{self.n_img / 5:.1f} img/s · pose con el tablero en {self.n_pose} · {cam} · '
-                               f'ArUco publicados: {activos}')
-        self.n_img = self.n_pose = 0
+        self.get_logger().info(f'{self.n_img / 5:.1f} img/s ({self.n_roi / 5:.1f} solo con ventanas) · '
+                               f'{"pose fija" if self.pose_fija else f"pose con el tablero en {self.n_pose}"} · '
+                               f'{cam} · ArUco publicados: {activos}')
+        self.n_img = self.n_pose = self.n_roi = 0
 
 
 def main():

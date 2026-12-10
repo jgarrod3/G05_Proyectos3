@@ -83,3 +83,7 @@ ros2 topic echo /overhead_camera/aruco_51
 | `marker_timeout` | 1,0 | s |
 | `min_detections` | 3 | imágenes seguidas antes de crear el topic (quita falsos positivos de una imagen) |
 | `show` | false | ventana de OpenCV |
+| `fix_camera_pose` | true | fija la pose de la cámara tras `pose_frames` (30) imágenes; solo se recalcula si la reproyección falla |
+| `roi_tracking` | true | busca cada robot solo en una ventana alrededor de su última posición (~10× más rápido) |
+| `full_period` | 0,25 | s entre análisis de la imagen completa (tablero y robots nuevos) |
+| `roi_margin` | 2,5 | semilado de la ventana, en lados del marcador |

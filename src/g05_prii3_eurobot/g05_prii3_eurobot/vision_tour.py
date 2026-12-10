@@ -74,6 +74,9 @@ class VisionTour(Node):
         self.declare_parameter('pose_timeout', 0.5)          # s sin ver el robot -> parar
         self.declare_parameter('pause', 1.0)                 # s parado en cada ArUco
         self.declare_parameter('cmd_vel_topic', 'cmd_vel')   # relativo: /<namespace>/cmd_vel
+        # Los ArUco del tablero no se mueven: su posición es la media de sus primeras
+        # board_samples lecturas y después se deja de escuchar su topic
+        self.declare_parameter('board_samples', 10)
 
         p = lambda n: self.get_parameter(n).value  # noqa: E731
         self.robot_id = int(p('robot_id'))
@@ -96,13 +99,14 @@ class VisionTour(Node):
         self.turn_th = float(p('turn_in_place'))
         self.pose_timeout = float(p('pose_timeout'))
         self.pause = float(p('pause'))
+        self.board_n = int(p('board_samples'))
 
         self.raw = None            # ArUco del robot: (x, y, yaw, instante)
-        self.markers = {}          # id -> (x, y): última posición vista (el robot puede
-        #                            taparlo al pasar por encima)
-        for i in set(BOARD_IDS + self.tour):
-            self.create_subscription(String, f'/overhead_camera/aruco_{i}',
-                                     lambda m, i=i: self.marker_cb(i, m), 10)
+        self.markers = {}          # id -> (x, y) fijo de cada ArUco del tablero
+        self.lecturas = {}         # id -> [(x, y)] hasta tener board_samples
+        self.subs = {i: self.create_subscription(String, f'/overhead_camera/aruco_{i}',
+                                                 lambda m, i=i: self.marker_cb(i, m), 10)
+                     for i in set(BOARD_IDS + self.tour)}
         self.create_subscription(String, f'/overhead_camera/aruco_{self.robot_id}',
                                  self.robot_cb, 10)
         self.cmd_pub = self.create_publisher(Twist, p('cmd_vel_topic'), 10)
@@ -124,8 +128,17 @@ class VisionTour(Node):
     # -------------------------------------------------------------------- entradas
     def marker_cb(self, i, msg):
         d = json.loads(msg.data)
-        if 'x' in d:
-            self.markers[i] = (d['x'], d['y'])
+        if 'x' not in d or i in self.markers:
+            return
+        lec = self.lecturas.setdefault(i, [])
+        lec.append((d['x'], d['y']))
+        if len(lec) >= self.board_n:
+            x = sum(q[0] for q in lec) / len(lec)
+            y = sum(q[1] for q in lec) / len(lec)
+            self.markers[i] = (x, y)
+            self.destroy_subscription(self.subs.pop(i))
+            self.get_logger().info(f'ArUco {i} fijado en ({x:.3f}, {y:.3f}) m con {len(lec)} '
+                                   'lecturas; ya no se lee más')
 
     def robot_cb(self, msg):
         d = json.loads(msg.data)

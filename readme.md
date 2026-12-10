@@ -279,6 +279,18 @@ Después sitúa cada marcador cortando su rayo con el plano de su altura: el sue
 tablero y `robot_marker_height` para los de los robots, porque van encima del robot. Si la
 cámara no está calibrada, estima la focal al arrancar con los cuatro ArUco del tablero.
 
+**Tablero fijo, robot rápido.** Los ArUco del tablero no se mueven, así que no hace falta
+recalcular la pose de la cámara en cada imagen:
+
+- La pose de la cámara se fija con las esquinas del tablero de las primeras 30 imágenes
+  (`fix_camera_pose`, `pose_frames`). Después solo se comprueba; si la reproyección sale mal
+  (alguien ha movido la cámara), se vuelve a calcular.
+- El robot se busca solo en una ventana alrededor de su última posición (`roi_tracking`), que
+  es unas 10 veces más rápido que buscar en la imagen entera (0,5 ms frente a 4,8 ms con
+  1280×720).
+- La imagen completa se analiza cada 0,25 s (`full_period`) para no perder de vista el
+  tablero ni un robot nuevo, y también en cuanto el robot no aparece en su ventana.
+
 Para lanzarlo con la cámara real (busca sola la primera cámara USB o, si no hay, la CSI de la
 torre, y abre el visor):
 
@@ -315,8 +327,10 @@ arrancar el driver. Argumentos propios de esta demo en el JetBot:
 El nodo `vision_tour` usa solo lo que publica la cámara cenital, sin odometría, mapa ni Nav2:
 
 - Obtiene la pose del robot de `/overhead_camera/aruco_<ID del robot>`.
-- Obtiene los objetivos de `/overhead_camera/aruco_20..23`. El centro es el punto medio de
-  los cuatro.
+- Obtiene los objetivos de `/overhead_camera/aruco_20..23`. Como son fijos, guarda la media de
+  las 10 primeras lecturas de cada uno (`board_samples`) y deja de escuchar esos topics; así
+  no importa que el robot los tape al pasar por encima. El centro es el punto medio de los
+  cuatro.
 - Mueve el robot con `/cmd_vel`: gira hacia el objetivo y avanza corrigiendo el rumbo.
 - Si la cámara deja de ver el robot, lo para.
 - **Precisión en cada objetivo:** los últimos 10 cm los hace despacio y para al entrar en 2 cm
