@@ -252,8 +252,12 @@ class VisionTour(Node):
                 else:
                     self.start_goal()
             else:
-                self.get_logger().info('Esperando a la cámara cenital (robot y ArUco '
-                                       '20-23)...', throttle_duration_sec=3.0)
+                falta = [i for i in BOARD_IDS if i not in self.markers]
+                if not robot_ok:
+                    falta.append(self.robot_id)
+                self.get_logger().info(
+                    f'Esperando a la cámara cenital: no llegan /overhead_camera/aruco_<ID> de '
+                    f'{falta}', throttle_duration_sec=3.0)
             return
         if self.state.startswith('cal_'):
             self.cal_step(now)
