@@ -2,6 +2,7 @@
 
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria   # PBI 4.2
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision      # PBI 4.1 + 4.3
+    ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision_nav2 # PBI 4.3 con Nav2
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py use_driver:=false  # driver aparte
     ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py tour:=false        # sin recorrido
 
@@ -26,6 +27,13 @@ La odometría del JetBot empieza en (0, 0, 0) donde arranca el driver, por eso s
 TF fija map -> odom con la pose en la que se coloca el robot sobre el tablero (argumentos
 x, y, yaw; por defecto el centro mirando hacia x = 0, igual que en la simulación).
 Colocar el robot ANTES de arrancar el driver (o reiniciar el driver tras colocarlo).
+
+demo:=vision_nav2: como odometria (mapa + Nav2 + aruco_tour), pero sin la TF fija: la
+map -> odom la publica camera_localizer con la pose del robot que da la cámara cenital, así
+que la cámara hace de localización de Nav2 (como AMCL). El robot empieza parado en la pose
+inicial (x, y, yaw): ahí mide el giro del ArUco. El desplazamiento del ArUco respecto al
+centro del robot se pasa con marker_offset y marker_offset_y (los da la autocalibración de
+demo:=vision). Con camara_cenital:=false si la torre ya está publicando.
 """
 import os
 
@@ -60,12 +68,13 @@ def generate_launch_description():
 
     def when(value, extra=None):
         """Condición: demo == value (y, si se da, también extra == true)."""
-        expr = ["'", demo, "' == '", value, "'"]
+        values = tuple(value) if isinstance(value, (list, tuple)) else (value,)
+        expr = ["'", demo, "' in ", repr(values)]
         if extra is not None:
             expr += [" and '", extra, "' == 'true'"]
         return IfCondition(PythonExpression(expr))
 
-    odom = when('odometria')
+    odom = when(['odometria', 'vision_nav2'])     # mapa + Nav2
 
     # Los parámetros de Nav2 usan /odom (absoluto) en bt_navigator: se pasa a relativo para
     # que se resuelva dentro del namespace. El resto, en config/nav2_params_jetbot.yaml.
@@ -97,7 +106,7 @@ def generate_launch_description():
              arguments=['--x', LaunchConfiguration('x'), '--y', LaunchConfiguration('y'),
                         '--yaw', LaunchConfiguration('yaw'),
                         '--frame-id', 'map', '--child-frame-id', 'odom'],
-             condition=odom),
+             condition=when('odometria')),
 
         # Servidores de Nav2 (planner, controller, behaviors, bt_navigator, ...), sin AMCL.
         # 'namespace' sirve para que navigation_launch.py coloque los parámetros bajo /g05.
@@ -110,7 +119,27 @@ def generate_launch_description():
             condition=odom),
 
         Node(package=PKG, executable='aruco_tour', output='screen', parameters=[params],
-             condition=when('odometria', LaunchConfiguration('tour'))),
+             condition=when(['odometria', 'vision_nav2'], LaunchConfiguration('tour'))),
+
+        # ------------------------------ PBI 4.3 con Nav2: la cámara localiza a Nav2
+        # Publica map -> odom (en /g05/tf) a partir de /overhead_camera/aruco_<ID>
+        Node(package=PKG, executable='camera_localizer', output='screen',
+             parameters=[{
+                 **params,
+                 'robot_id': LaunchConfiguration('aruco'),
+                 'x': LaunchConfiguration('x'),
+                 'y': LaunchConfiguration('y'),
+                 'yaw': LaunchConfiguration('yaw'),
+                 'calibrate_yaw': True,
+                 'marker_offset': LaunchConfiguration('marker_offset'),
+                 'marker_offset_y': LaunchConfiguration('marker_offset_y'),
+                 'marker_height': altura,
+                 'camera_marker_height': PythonExpression([
+                     '(', altura, ") if '",
+                     LaunchConfiguration('camara_cenital'), "'.lower() == 'true' else (",
+                     metros('altura_camara'), ')']),
+             }],
+             condition=when('vision_nav2')),
 
         # ---------------------------------------------- PBI 4.3: guiado por visión
         # Lee /overhead_camera/aruco_<ID> (fuera del namespace) y publica en /g05/cmd_vel
@@ -160,8 +189,9 @@ def generate_launch_description():
         DeclareLaunchArgument('namespace', default_value='g05',
                               description='Namespace del robot (todos comparten ROS_DOMAIN_ID)'),
         DeclareLaunchArgument('demo', default_value='odometria',
-                              choices=['odometria', 'vision'],
-                              description='odometria (PBI 4.2) o vision (PBI 4.1 + 4.3)'),
+                              choices=['odometria', 'vision', 'vision_nav2'],
+                              description='odometria (PBI 4.2), vision (PBI 4.1 + 4.3) o '
+                                          'vision_nav2 (PBI 4.3 con Nav2)'),
         DeclareLaunchArgument('use_driver', default_value='true',
                               description='Lanzar el driver jetbot_pro_ros2 (si está instalado)'),
         DeclareLaunchArgument('rviz', default_value='true'),
@@ -234,7 +264,7 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(nav2, 'launch', 'rviz_launch.py')),
             launch_arguments={'namespace': namespace, 'use_namespace': 'true'}.items(),
-            condition=when('odometria', LaunchConfiguration('rviz'))),
+            condition=when(['odometria', 'vision_nav2'], LaunchConfiguration('rviz'))),
 
         # ------------------------------------- PBI 4.1: cámara cenital (sin namespace)
         IncludeLaunchDescription(
@@ -246,5 +276,5 @@ def generate_launch_description():
                 'robot_marker_height': altura,
                 'visor': LaunchConfiguration('visor'),
             }.items(),
-            condition=when('vision', LaunchConfiguration('camara_cenital'))),
+            condition=when(['vision', 'vision_nav2'], LaunchConfiguration('camara_cenital'))),
     ])

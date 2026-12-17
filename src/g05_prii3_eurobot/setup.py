@@ -27,6 +27,7 @@ setup(
         'console_scripts': [
             'aruco_tour = g05_prii3_eurobot.aruco_tour:main',
             'vision_tour = g05_prii3_eurobot.vision_tour:main',
+            'camera_localizer = g05_prii3_eurobot.camera_localizer:main',
         ],
     },
 )

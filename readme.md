@@ -227,10 +227,10 @@ Diccionario `DICT_4X4_100`. Recorrido: centro → 22 → 20 → 21 → 23 → ce
 
 Cada demo se ejecuta desde un único launch, con el argumento `demo` para elegir el PBI:
 
-| | `demo:=odometria` (PBI 4.2) | `demo:=vision` (PBI 4.1 + 4.3) |
-|---|---|---|
-| Simulación | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=odometria` | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=vision` |
-| JetBot real | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria` | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision` |
+| | `demo:=odometria` (PBI 4.2) | `demo:=vision` (PBI 4.1 + 4.3) | `demo:=vision_nav2` (PBI 4.3 con Nav2) |
+|---|---|---|---|
+| Simulación | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=odometria` | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=vision` | `ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=vision_nav2` |
+| JetBot real | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=odometria` | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision` | `ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision_nav2` |
 
 **Dominio ROS.** En el laboratorio todas las máquinas usan `ROS_DOMAIN_ID=28`.
 `jetbot_eurobot.launch.py` y `camara.sh` ya lo fijan solos (en el launch, argumento
@@ -434,3 +434,32 @@ Argumentos propios de esta demo en el JetBot:
 - `min_angular`: velocidad mínima de giro sobre sí mismo (por defecto, 0). Subirla si el robot
   se queda atascado intentando girar.
 - `tolerancia`: distancia a la que para en cada objetivo (por defecto, 0,02 m).
+
+### PBI 4.3 con Nav2 (`demo:=vision_nav2`)
+
+Una segunda versión del PBI 4.3: el mismo recorrido que el PBI 4.2 con Nav2 y `aruco_tour`, pero
+la cámara cenital hace de localización, como haría AMCL. La demo `vision` sigue igual.
+
+El nodo `camera_localizer` sustituye a la TF fija `map -> odom` del PBI 4.2:
+
+- Lee la pose del robot de `/overhead_camera/aruco_<ID del robot>`, con la misma corrección de
+  altura que `vision_tour`.
+- Con la odometría (TF `odom -> base_link`) calcula `map -> odom` = (robot en `map` según la
+  cámara) · (robot en `odom`)⁻¹ y la publica a 20 Hz, filtrada. Así se corrige la deriva de la
+  odometría mientras el robot se mueve.
+- Mientras no ve el robot, usa la pose inicial (`x`, `y`, `yaw`), como el PBI 4.2.
+- Al arrancar, con el robot parado en la pose inicial, mide el giro del ArUco respecto al frente
+  del robot. El desplazamiento del ArUco respecto al centro del robot se pasa con
+  `marker_offset` y `marker_offset_y`; los da la autocalibración de `demo:=vision`.
+
+```bash
+# Simulación
+ros2 launch eurobot_gazebo sim_eurobot.launch.py demo:=vision_nav2
+
+# JetBot: en el centro del tablero mirando hacia x = 0, con la torre ya publicando
+ros2 launch g05_prii3_eurobot jetbot_eurobot.launch.py demo:=vision_nav2 camara_cenital:=false \
+    robot_marker_height:=0.19 rviz:=false
+```
+
+Si `demo:=vision` ya dio los valores de la autocalibración, se añaden
+`marker_offset:=<valor> marker_offset_y:=<valor>`.
